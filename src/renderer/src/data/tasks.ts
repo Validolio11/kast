@@ -139,6 +139,7 @@ export async function setKind(id: string, kind: TaskKind): Promise<boolean> {
 export async function complete(id: string, done: boolean): Promise<Placement | undefined> {
   const t = await db.tasks.get(id)
   if (!t) return
+  if (t.dealId) await dealFollows(t.dealId, done)
   if (done) {
     if (t.repeat && t.status !== 'done') return completeRepeat(t)
     await update(id, { status: 'done', doneAt: now(), planDate: dayKey() })
@@ -159,6 +160,27 @@ export async function complete(id: string, done: boolean): Promise<Placement | u
   if (p === 'inbox') await update(id, { status: 'inbox', doneAt: null, planDate: null, inboxAt: now() })
   else await update(id, { status: 'today', kind: p, doneAt: null, planDate: dayKey() })
   return p
+}
+
+/** Задача замовлення закрита — замовлення виконано; повернули в роботу — замовлення знову «в роботі» */
+async function dealFollows(dealId: string, done: boolean) {
+  const d = await db.freelance.get(dealId)
+  if (!d || d.type !== 'deal' || d.deleted) return
+  if (done && d.status !== 'done') await db.freelance.update(dealId, touch({ status: 'done' as const, doneAt: now(), hiredAt: d.hiredAt ?? now() }) as never)
+  else if (!done && d.status === 'done') await db.freelance.update(dealId, touch({ status: 'hired' as const, doneAt: null }) as never)
+}
+
+/**
+ * Додати (чи відняти) хвилини до витраченого на задачу часу: таймбокс Фокусу й кнопки ±15 хв.
+ * Читання й запис в одній транзакції — швидкі кліки поспіль не губляться.
+ */
+export async function addSpent(id: string, ms: number) {
+  const min = Math.round(ms / 60_000)
+  if (!min) return
+  await db.transaction('rw', db.tasks, async () => {
+    const t = await db.tasks.get(id)
+    if (t) await update(id, { spentMin: Math.max(0, (t.spentMin ?? 0) + min) })
+  })
 }
 
 /** Задати повтор (днів) або прибрати його. Задача, що чекала свого дня, без повтору повертається у Вхідні. */

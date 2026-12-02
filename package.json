@@ -17,6 +17,7 @@
     "build:android:release": "pnpm android:sync && node scripts/build-android.mjs --release",
     "test:mobile": "node --experimental-vm-modules --test scripts/test-mobile.mjs",
     "test:gtasks": "node --experimental-vm-modules --test scripts/test-gtasks.mjs",
+    "test:freelance": "node --test scripts/test-freelance.mjs",
     "audit:design": "node scripts/design-audit.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "build:win": "electron-vite build && electron-builder --win --publish never",

@@ -7,7 +7,8 @@ import { WordCard } from '@/components/WordCard'
 import { useDay, useLeftovers, useStatus, useToday } from '@/data/hooks'
 import { addToToday, MAIN_LIMIT, markPlanned, SMALL_LIMIT, takeToToday, toInbox, type Placement } from '@/data/tasks'
 import type { Task } from '@/data/db'
-import { fmtLongDay } from '@/lib/time'
+import { fmtLongDay, fromKey } from '@/lib/time'
+import { useProposalsToday } from '@/data/freelance'
 import { useHour } from '@/lib/hooks'
 
 const placedToast: Record<Exclude<Placement, 'main'>, string> = {
@@ -36,6 +37,7 @@ export function Today({
   const day = useDay(date)
   const leftovers = useLeftovers(date) ?? []
   const inbox = useStatus('inbox') ?? []
+  const proposals = useProposalsToday(fromKey(date).getTime())
 
   const { main, small, done } = loaded ?? { main: [], small: [], done: [] }
   const full = main.length >= MAIN_LIMIT
@@ -114,6 +116,20 @@ export function Today({
               progress={(done.length / total) * 100}
             >
               <span className="text-[15px] font-extrabold text-white tabular-nums">{Math.round((done.length / total) * 100)}%</span>
+            </InfoRow>
+          )}
+
+          {proposals && (
+            <InfoRow
+              icon="briefcase"
+              title="Пропозиції сьогодні"
+              text={proposals.done >= proposals.norm ? 'норму виконано' : `ще ${proposals.norm - proposals.done}`}
+              progress={Math.min(100, (proposals.done / proposals.norm) * 100)}
+              tip="Норма — у налаштуваннях вкладки «Фріланс»"
+            >
+              <span className="text-[15px] font-extrabold text-white tabular-nums">
+                {proposals.done}/{proposals.norm}
+              </span>
             </InfoRow>
           )}
 

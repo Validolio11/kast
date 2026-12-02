@@ -4,9 +4,10 @@ import { WHEN_OPTIONS } from '@/components/TaskRow'
 import { pauseTimer, PRESETS, resetTimer, secondsLeft, startTimer, timerOf, useTimers } from '@/lib/timebox'
 import { useEntering } from '@/components/Page'
 import { useTask } from '@/data/hooks'
-import { addSteps, captureToInbox, complete, finishStep, remove, REPEAT_MAX, repeatLabel, repeatNext, setKind, setRepeat, setSteps, takeToToday, toInbox, update } from '@/data/tasks'
+import { addSpent, addSteps, captureToInbox, complete, finishStep, remove, REPEAT_MAX, repeatLabel, repeatNext, setKind, setRepeat, setSteps, takeToToday, toInbox, update } from '@/data/tasks'
 import type { Task, TaskKind, TaskStatus, When } from '@/data/db'
 import { pluralWord } from '@/lib/time'
+import { fmtMinutes } from '@/data/freelanceStats'
 import { RichNote, type RichNoteHandle } from '@/components/RichNote'
 import { textToHtml } from '@/components/richText'
 import { AddImageButton, DropHint, useImageDrop } from '@/components/Attachments'
@@ -112,6 +113,7 @@ export function Focus({ id, onClose }: { id: string; onClose: () => void }) {
                   )
                 )}
                 {!done && <RepeatGroup task={task} />}
+                {(task.dealId || !!task.spentMin) && <SpentGroup task={task} />}
                 <div className="flex flex-wrap gap-2">
                   <Button variant={done ? 'steel' : 'pulse'} size="lg" iconLeft={done ? 'undo' : 'check'} onClick={finish}>
                     {done ? 'Повернути в роботу' : 'Готово'}
@@ -433,6 +435,25 @@ function RepeatGroup({ task }: { task: Task }) {
       {task.status === 'scheduled' && task.planDate && (
         <span className="text-[13px] font-semibold text-muted">Повернеться {repeatNext(task.planDate)}</span>
       )}
+    </Group>
+  )
+}
+
+/** Витрачений час: таймбокс додає сам, кнопки — щоб виправити. Для задачі замовлення час видно й у «Фрілансі». */
+function SpentGroup({ task }: { task: Task }) {
+  const m = task.spentMin ?? 0
+  const shift = (min: number) => addSpent(task.id, min * 60_000)
+  return (
+    <Group label={task.dealId ? 'Витрачено на замовлення' : 'Витрачено'}>
+      <div className="flex items-center gap-2">
+        <span className="min-w-0 flex-1 text-[22px] font-extrabold tracking-[-0.02em] tabular-nums">{fmtMinutes(m)}</span>
+        <Button size="sm" variant="steel" onClick={() => shift(-15)} disabled={m <= 0}>
+          −15 хв
+        </Button>
+        <Button size="sm" variant="steel" onClick={() => shift(15)}>
+          +15 хв
+        </Button>
+      </div>
     </Group>
   )
 }

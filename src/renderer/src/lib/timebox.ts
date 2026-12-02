@@ -3,6 +3,7 @@
  * Живе поза компонентами: пішли з екрана — відлік триває; «Час вийшов» сповіщає з будь-якої вкладки.
  */
 import { useEffect, useState, useSyncExternalStore } from 'react'
+import { addSpent } from '@/data/tasks'
 
 export const PRESETS = [15, 25, 45]
 
@@ -16,6 +17,8 @@ export interface TimerState {
   finished?: boolean
   title?: string
   alarm?: ReturnType<typeof setTimeout>
+  /** Коли пішов поточний відрізок — щоб записати витрачений час у задачу */
+  startedAt?: number
 }
 
 const timers = new Map<string, TimerState>()
@@ -40,8 +43,11 @@ export const secondsLeft = (t: TimerState) => (t.endAt ? Math.max(0, Math.round(
 function save(id: string, next: TimerState) {
   const prev = timerOf(id)
   clearTimeout(prev.alarm)
+  // Відрізок, що йшов, закінчився (пауза чи скидання) — хвилини йдуть у витрачений час задачі
+  if (prev.endAt && prev.startedAt && !next.endAt) addSpent(id, Math.min(Date.now(), prev.endAt) - prev.startedAt)
   if (next.endAt) {
     next.alarm = setTimeout(() => {
+      if (next.startedAt) addSpent(id, next.endAt! - next.startedAt)
       timers.set(id, { minutes: next.minutes, endAt: null, left: 0, finished: true, title: next.title })
       window.kast?.notify('Час вийшов', `${next.title ?? 'Задача'} — зробіть паузу або позначте як готово.`)
       emit()
@@ -54,7 +60,7 @@ function save(id: string, next: TimerState) {
 export function startTimer(id: string, title: string) {
   const s = timerOf(id)
   const left = s.finished ? s.minutes * 60 : secondsLeft(s) || s.minutes * 60
-  save(id, { minutes: s.minutes, endAt: Date.now() + left * 1000, left: 0, title })
+  save(id, { minutes: s.minutes, endAt: Date.now() + left * 1000, left: 0, title, startedAt: Date.now() })
 }
 export const pauseTimer = (id: string) => {
   const s = timerOf(id)

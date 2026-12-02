@@ -43,7 +43,83 @@ export interface Task extends Syncable {
   doneAt: number | null
   sourceNoteId: string | null
   createdAt: number
+  /** Замовлення з вкладки «Фріланс», з якого створено задачу */
+  dealId?: string
+  /** Скільки хвилин на задачу пішло: таймбокс Фокусу додає сам, можна виправити вручну */
+  spentMin?: number
 }
+
+/* ───────── Фріланс ───────── */
+export type Platform = 'upwork' | 'fh' | 'fiverr' | 'direct'
+export type Currency = 'USD' | 'UAH'
+/** sent — подано й чекаємо; ignored — без відповіді; replied — відповіли; hired — найняли; done — замовлення виконано */
+export type DealStatus = 'sent' | 'ignored' | 'replied' | 'hired' | 'done'
+export type ExpenseCat = 'ads' | 'subscription' | 'other'
+
+/** Пропозиція чи звернення клієнта, яке може стати замовленням */
+export interface Deal extends Syncable {
+  type: 'deal'
+  id: string
+  title: string
+  platform: Platform
+  status: DealStatus
+  /** 1 — клієнт прийшов сам (запрошення, повідомлення на Fiverr, рекомендація); у пропозиції не рахується */
+  inbound: 0 | 1
+  /** Конекти Upwork, витрачені на пропозицію */
+  connects: number
+  client?: string
+  /** Тип роботи: експлейнер, лого-анімація… — щоб бачити, що наймають найчастіше */
+  jobType?: string
+  /** Домовлена сума */
+  amount?: number
+  currency: Currency
+  sentAt: number
+  repliedAt?: number | null
+  hiredAt?: number | null
+  doneAt?: number | null
+  /** Задача Kast, створена при наймі */
+  taskId?: string | null
+  createdAt: number
+}
+
+/** Гроші: дохід (сума до комісії, комісія окремо) або витрата */
+export interface Money extends Syncable {
+  type: 'money'
+  id: string
+  kind: 'income' | 'expense'
+  platform: Platform
+  amount: number
+  currency: Currency
+  /** Комісія платформи в тій самій валюті; запам'ятовується при записі, щоб зміна відсотка не переписувала історію */
+  fee: number
+  category?: ExpenseCat
+  note: string
+  dealId?: string | null
+  at: number
+  createdAt: number
+}
+
+export interface FreelanceSettings extends Syncable {
+  type: 'settings'
+  id: 'settings'
+  /** Гривень за долар */
+  rate: number
+  /** У чому показувати підсумки */
+  show: Currency
+  /** Ціна одного конекту Upwork, $ */
+  connectPrice: number
+  defaultConnects: number
+  /** Комісія платформ, % */
+  fees: Record<Platform, number>
+  /** Куди класти задачу, коли найняли */
+  autoTask: 'off' | 'inbox' | 'today'
+  /** Через скільки днів пропозиція без відповіді вважається проігнорованою */
+  ignoreDays: number
+  /** Скільки пропозицій на день — норма в «Сьогодні»; 0 — не показувати */
+  dailyNorm: number
+}
+
+export type FreelanceRec = Deal | Money | FreelanceSettings
 
 export interface Note extends Syncable {
   id: string
@@ -90,6 +166,7 @@ class KastDB extends Dexie {
   notes!: Table<Note, string>
   days!: Table<Day, string>
   files!: Table<FileRec, string>
+  freelance!: Table<FreelanceRec, string>
   meta!: Table<Meta, string>
 
   constructor() {
@@ -102,6 +179,8 @@ class KastDB extends Dexie {
     })
     // Фото та скріншоти в нотатках і задачах
     this.version(2).stores({ files: 'id, owner, dirty' })
+    // Фріланс: пропозиції, гроші й налаштування в одній таблиці (поле type)
+    this.version(3).stores({ freelance: 'id, type, dirty' })
   }
 }
 

@@ -7,19 +7,20 @@ import { liveQuery } from 'dexie'
 import { useSyncExternalStore } from 'react'
 import type { RealtimeChannel, Session } from '@supabase/supabase-js'
 import type { SyncState } from '@/design-system'
-import { db, getMeta, setMeta, type Day, type FileRec, type Note, type Syncable, type Task } from '@/data/db'
+import { db, getMeta, setMeta, type Day, type FileRec, type FreelanceRec, type Note, type Syncable, type Task } from '@/data/db'
 import { supabase } from './client'
 import { isNativeMobile } from '@/lib/platform'
 import { cancelGoogleMobile, signInWithGoogleMobile } from '@/lib/mobileAuth'
 
-type Kind = 'task' | 'note' | 'day' | 'file'
-type Row = (Task | Note | Day | FileRec) & Syncable
+type Kind = 'task' | 'note' | 'day' | 'file' | 'freelance'
+type Row = (Task | Note | Day | FileRec | FreelanceRec) & Syncable
 
 const tables = {
   task: { table: () => db.tasks, key: (r: Row) => (r as Task).id },
   note: { table: () => db.notes, key: (r: Row) => (r as Note).id },
   day: { table: () => db.days, key: (r: Row) => (r as Day).date },
   file: { table: () => db.files, key: (r: Row) => (r as FileRec).id },
+  freelance: { table: () => db.freelance, key: (r: Row) => (r as FreelanceRec).id },
 } as const
 const KINDS = Object.keys(tables) as Kind[]
 
@@ -96,9 +97,9 @@ async function push(userId: string) {
     try {
       failed += await pushKind(userId, kind)
     } catch (e) {
-      // Сервер зі старою схемою не знає тип 'file' — фото лишаються на цьому ПК, решта синхронізується
-      if (kind === 'file' && (e as { code?: string }).code === '23514') {
-        console.warn('Фото не синхронізуються: оновіть схему Supabase (supabase/schema.sql)')
+      // Сервер зі старою схемою не знає новіших типів (фото, фріланс) — вони лишаються на цьому ПК, решта синхронізується
+      if (isNewKind(kind) && (e as { code?: string }).code === '23514') {
+        console.warn(`Тип «${kind}» не синхронізується: оновіть схему Supabase (supabase/schema.sql)`)
         continue
       }
       throw e
@@ -106,6 +107,9 @@ async function push(userId: string) {
   }
   return failed
 }
+
+/** Типи, яких може не знати сервер зі старою схемою */
+const isNewKind = (kind: Kind) => kind === 'file' || kind === 'freelance'
 
 /** Немає мережі — немає сенсу пробувати записи по одному */
 const isNetwork = (e: unknown) => !navigator.onLine || /fetch|network/i.test(String((e as { message?: string })?.message ?? e))
@@ -121,7 +125,7 @@ async function pushKind(userId: string, kind: Kind) {
     try {
       await sendBatch(userId, kind, batch)
     } catch (e) {
-      if (isNetwork(e) || (kind === 'file' && (e as { code?: string }).code === '23514')) throw e
+      if (isNetwork(e) || (isNewKind(kind) && (e as { code?: string }).code === '23514')) throw e
       // Пачку не прийняли — шлемо по одному, щоб один поганий запис не тримав усі інші
       for (const r of batch) {
         try {
@@ -280,7 +284,7 @@ const schedule = (ms = 1500) => {
   debounce = setTimeout(syncNow, ms)
 }
 
-const ALL = () => [db.tasks, db.notes, db.days, db.files] as const
+const ALL = () => [db.tasks, db.notes, db.days, db.files, db.freelance] as const
 
 /** Усе локальне — у цей акаунт: позначаємо до відправлення й починаємо pull з нуля */
 async function moveToUser(s: Session) {
@@ -387,7 +391,7 @@ export function startSync() {
   })
   // Будь-яка локальна зміна (у т. ч. з вікна швидкого запису) → push через 1.5 с
   liveQuery(async () => {
-    const counts = await Promise.all([db.tasks, db.notes, db.days, db.files].map((t) => t.where('dirty').equals(1).count()))
+    const counts = await Promise.all(ALL().map((t) => t.where('dirty').equals(1).count()))
     return counts.reduce((a, b) => a + b, 0)
   }).subscribe((n) => n > 0 && schedule())
   window.addEventListener('online', () => schedule(100))

@@ -29,6 +29,8 @@ export interface NavTab<T extends string> {
   /** Нейтральна цифра поруч (не червоний бейдж) */
   count?: number
   tip?: string
+  /** Другорядна вкладка: менший рядок із відступом під головною */
+  sub?: boolean
 }
 
 /** Ліве меню для комп’ютера; мобільна навігація залишається окремою. */
@@ -52,8 +54,8 @@ export function AppSidebar<T extends string>({ tabs, active, onSelect, onSetting
         {tabs.map(t => {
           const selected = t.id === active
           return (
-            <button key={t.id} onClick={() => onSelect(t.id)} aria-label={t.count ? `${t.label}, ${t.count}` : t.label} aria-current={selected ? 'page' : undefined} title={`${t.label}${t.tip ? ` · ${t.tip}` : ''}`} className={cn('sidebar-nav-item', selected ? 'text-ink font-extrabold' : 'text-grey hover:bg-tile hover:text-paper font-semibold')}>
-              {t.icon && <Icon name={t.icon} size={21} className="shrink-0" />}
+            <button key={t.id} onClick={() => onSelect(t.id)} aria-label={t.count ? `${t.label}, ${t.count}` : t.label} aria-current={selected ? 'page' : undefined} title={`${t.label}${t.tip ? ` · ${t.tip}` : ''}`} className={cn('sidebar-nav-item', t.sub && 'sidebar-nav-sub', selected ? 'text-ink font-extrabold' : 'text-grey hover:bg-tile hover:text-paper font-semibold')}>
+              {t.icon && <Icon name={t.icon} size={t.sub ? 16 : 21} className="shrink-0" />}
               <span className="sidebar-label min-w-0 flex-1 truncate text-left">{t.label}</span>
               {!!t.count && <span className={cn('sidebar-count text-[12px] font-bold tabular-nums', selected ? 'text-paper-muted' : 'text-muted')}>{t.count > 999 ? '999+' : t.count}</span>}
             </button>

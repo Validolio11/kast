@@ -11,14 +11,15 @@ import { afterFirstPull, resolveAccountSwitch, startSync, upToDate, useSync } fr
 import { cleanupFiles } from '@/data/files'
 import { startAndroidUpdates } from '@/lib/androidUpdate'
 import { Done } from '@/views/Done'
+import { Freelance } from '@/views/Freelance'
 import { Inbox } from '@/views/Inbox'
 import { Notebook, type OpenNote } from '@/views/Notebook'
 import { QuickSwitcher } from '@/components/QuickSwitcher'
 import { Settings } from '@/views/Settings'
 import { Today } from '@/views/Today'
 
-type Tab = 'today' | 'notebook' | 'inbox' | 'done'
-const TABS: Tab[] = ['today', 'inbox', 'done', 'notebook']
+type Tab = 'today' | 'notebook' | 'inbox' | 'done' | 'freelance'
+const TABS: Tab[] = ['today', 'inbox', 'done', 'notebook', 'freelance']
 
 /**
  * Вхід в інший акаунт, коли на пристрої дані попереднього: людина вирішує, куди їх подіти.
@@ -167,12 +168,12 @@ function Shell() {
     [go, toast],
   )
 
-  // Гарячі клавіші: Ctrl+1..4 — вкладки, Ctrl+N — поле запису, Ctrl+P — швидкий пошук нотаток, Ctrl+, — налаштування
+  // Гарячі клавіші: Ctrl+1..5 — вкладки, Ctrl+N — поле запису, Ctrl+P — швидкий пошук нотаток, Ctrl+, — налаштування
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!e.ctrlKey || e.altKey) return
       const n = Number(e.key)
-      if (n >= 1 && n <= 4) {
+      if (n >= 1 && n <= TABS.length) {
         e.preventDefault()
         go(TABS[n - 1])
       } else if (!e.shiftKey && (e.key.toLowerCase() === 'n' || e.code === 'KeyN')) {
@@ -194,9 +195,10 @@ function Shell() {
 
   const tabs: NavTab<Tab>[] = [
     { id: 'today', label: 'Сьогодні', icon: 'sun', count: today ? today.main.length + today.small.length : 0, tip: 'Ctrl + 1' },
-    { id: 'inbox', label: 'Вхідні', icon: 'inbox', count: inbox?.length, tip: 'Ctrl + 2' },
-    { id: 'done', label: 'Готово', icon: 'check', tip: 'Ctrl + 3' },
+    { id: 'inbox', label: 'Вхідні', icon: 'inbox', count: inbox?.length, tip: 'Ctrl + 2', sub: true },
+    { id: 'done', label: 'Готово', icon: 'check', tip: 'Ctrl + 3', sub: true },
     { id: 'notebook', label: 'Блокнот', icon: 'notebook', tip: 'Ctrl + 4' },
+    { id: 'freelance', label: 'Фріланс', icon: 'briefcase', tip: 'Ctrl + 5' },
   ]
 
   const onOpen = (id: string) => setFocusId(id)
@@ -236,6 +238,8 @@ function Shell() {
           <Today date={date} eveningHour={settings.eveningHour} captureRef={captureRef} onOpen={onOpen} onCloseDay={() => setClosing(true)} />
         ) : tab === 'notebook' ? (
           <Notebook captureRef={captureRef} openNote={openNote} onOpened={clearOpenNote} />
+        ) : tab === 'freelance' ? (
+          <Freelance captureRef={captureRef} onOpen={onOpen} />
         ) : tab === 'inbox' ? (
           <Inbox captureRef={captureRef} hotkey={settings.hotkey} onOpen={onOpen} />
         ) : (

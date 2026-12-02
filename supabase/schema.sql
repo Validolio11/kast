@@ -4,7 +4,7 @@
 
 create table if not exists public.records (
   user_id    uuid        not null default auth.uid() references auth.users on delete cascade,
-  kind       text        not null check (kind in ('task', 'note', 'day', 'file')),
+  kind       text        not null check (kind in ('task', 'note', 'day', 'file', 'freelance')),
   id         text        not null,
   data       jsonb       not null,
   updated_at bigint      not null,           -- час зміни на клієнті (мс), для last-write-wins
@@ -13,9 +13,9 @@ create table if not exists public.records (
   primary key (user_id, kind, id)
 );
 
--- Оновлення для фото (якщо таблицю створено раніше без типу 'file'):
+-- Оновлення для фото й фрілансу (якщо таблицю створено раніше без типів 'file' чи 'freelance'):
 alter table public.records drop constraint if exists records_kind_check;
-alter table public.records add constraint records_kind_check check (kind in ('task', 'note', 'day', 'file'));
+alter table public.records add constraint records_kind_check check (kind in ('task', 'note', 'day', 'file', 'freelance'));
 
 create index if not exists records_pull_idx on public.records (user_id, server_ts);
 
