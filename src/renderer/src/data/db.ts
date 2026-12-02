@@ -54,7 +54,8 @@ export type Platform = 'upwork' | 'fh' | 'fiverr' | 'direct'
 export type Currency = 'USD' | 'UAH'
 /** sent — подано й чекаємо; ignored — без відповіді; replied — відповіли; hired — найняли; done — замовлення виконано */
 export type DealStatus = 'sent' | 'ignored' | 'replied' | 'hired' | 'done'
-export type ExpenseCat = 'ads' | 'subscription' | 'other'
+/** connects — купівля конектів Upwork: у витрати не йде, бо ціну конектів уже рахує кожна пропозиція */
+export type ExpenseCat = 'ads' | 'subscription' | 'connects' | 'other'
 
 /** Пропозиція чи звернення клієнта, яке може стати замовленням */
 export interface Deal extends Syncable {
@@ -73,6 +74,10 @@ export interface Deal extends Syncable {
   /** Домовлена сума */
   amount?: number
   currency: Currency
+  /** Текст заявки, який надіслали клієнту — для аналізу в AI: що спрацювало, а що ні */
+  pitch?: string
+  /** Клієнт прочитав заявку (на Upwork — «Viewed»), але ще не відповів; статус воронки не змінює */
+  viewedAt?: number | null
   sentAt: number
   repliedAt?: number | null
   hiredAt?: number | null

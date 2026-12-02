@@ -158,6 +158,105 @@ test('ставка за годину: чистий дохід по заверш�
   assert.equal(t.hourly, 90)
 })
 
+test('ставка за годину: неоплачене замовлення додає години, але не тягне ставку вниз', () => {
+  const paid = deal({ status: 'done', hiredAt: NOW.getTime(), doneAt: NOW.getTime() })
+  const unpaid = deal({ status: 'done', hiredAt: NOW.getTime(), doneAt: NOW.getTime() })
+  const minutesByDeal = new Map([[paid.id, 180], [unpaid.id, 180]])
+  const t = F.totals([paid, unpaid], [money({ amount: 300, dealId: paid.id })], S, F.periodRange('month', 0, NOW), { minutesByDeal })
+  assert.equal(t.hours, 6)
+  assert.equal(t.hourly, 100)
+})
+
+test('тисячі через пробіл: «+1 200 грн» — 1200, а «5 100$» у пропозиції — сума лише з валютою', () => {
+  assert.deepEqual(F.parseEntry('+1 200 грн аванс'), { kind: 'income', title: 'аванс', amount: 1200, currency: 'UAH' })
+  assert.equal(F.parseEntry('+1 500$').amount, 1500)
+  assert.equal(F.parseEntry('−2 400 грн підписка').amount, 2400)
+  assert.equal(F.parseEntry('+12 000').amount, 12000)
+  const p = F.parseEntry('Промо 2 ролики 1 500$')
+  assert.equal(p.amount, 1500)
+  assert.equal(p.title, 'Промо 2 ролики')
+  // Без валюти в пропозиції числа лишаються в назві як були
+  assert.equal(F.parseEntry('Рілс 5 100 кадрів').title, 'Рілс 5 100 кадрів')
+})
+
+test('трійка перед «конектів» — кількість конектів, а не тисячі суми', () => {
+  const buy = F.parseEntry('−$15 100 конектів')
+  assert.equal(buy.kind, 'expense')
+  assert.equal(buy.amount, 15)
+  assert.equal(F.parseEntry('−15 100 конектів').amount, 15)
+  const p = F.parseEntry('upwork $300 100 конектів')
+  assert.equal(p.amount, 300)
+  assert.equal(p.connects, 100)
+  const big = F.parseEntry('лого $1 500 100 конектів')
+  assert.equal(big.amount, 1500)
+  assert.equal(big.connects, 100)
+  assert.equal(big.title, 'лого')
+})
+
+test('купівля конектів — окрема категорія й не йде у витрати вдруге', () => {
+  const buy = F.parseEntry('−$15 100 конектів')
+  assert.equal(buy.category, 'connects')
+  assert.equal(buy.connects, 100)
+  assert.equal(F.parseEntry('−$15 конекти upwork').category, 'connects')
+  assert.equal(F.parseEntry('−$20 реклама').category, 'ads')
+  const r = F.periodRange('month', 0, NOW)
+  const t = F.totals(
+    [deal({ connects: 100 })],
+    [money({ kind: 'expense', category: 'connects', amount: 15 }), money({ kind: 'expense', category: 'ads', amount: 20 })],
+    S,
+    r,
+  )
+  // 100 конектів × $0.15 — один раз, з пропозиції; купівля за $15 удруге не рахується
+  assert.ok(Math.abs(t.spend.connects - 15) < 1e-9)
+  assert.ok(Math.abs(t.spend.total - 35) < 1e-9)
+})
+
+test('результат заявки: прочитав, відповів, найняли, тиша', () => {
+  const now = NOW.getTime()
+  assert.equal(F.outcome(deal({}), now, 10), 'waiting')
+  assert.equal(F.outcome(deal({ viewedAt: now }), now, 10), 'viewedWaiting')
+  assert.equal(F.outcome(deal({ sentAt: now - 11 * DAY, viewedAt: now - 10 * DAY }), now, 10), 'viewedSilent')
+  assert.equal(F.outcome(deal({ sentAt: now - 11 * DAY }), now, 10), 'silent')
+  assert.equal(F.outcome(deal({ status: 'replied', repliedAt: now }), now, 10), 'talking')
+  assert.equal(F.outcome(deal({ status: 'ignored', repliedAt: now }), now, 10), 'talkedNoHire')
+  assert.equal(F.outcome(deal({ status: 'done', hiredAt: now }), now, 10), 'hired')
+})
+
+test('експорт для AI: лише заявки з текстом, нові зверху, з результатом і цитатою', () => {
+  const now = NOW.getTime()
+  const out = F.pitchExport(
+    [
+      deal({ title: 'Лого', pitch: 'Привіт!\nЗроблю за 3 дні.', status: 'hired', hiredAt: now, amount: 300, client: 'Acme', connects: 16, sentAt: now - DAY }),
+      deal({ title: 'Рілс', pitch: 'Маю схожий кейс', viewedAt: now, sentAt: now - 20 * DAY }),
+      deal({ title: 'Без тексту' }),
+      deal({ title: 'Видалена', pitch: 'x', deleted: 1 }),
+    ],
+    { ignoreDays: 10 },
+    now,
+  )
+  assert.equal(out.count, 2)
+  assert.ok(out.text.startsWith('# Мої заявки'))
+  assert.ok(out.text.includes('Разом: 2 заявки · найняли 1'))
+  assert.ok(out.text.indexOf('## 1. Лого') < out.text.indexOf('## 2. Рілс'))
+  assert.ok(out.text.includes('- Результат: Найняли ($300)'))
+  assert.ok(out.text.includes('клієнт: Acme'))
+  assert.ok(out.text.includes('> Привіт!\n> Зроблю за 3 дні.'))
+  assert.ok(out.text.includes('- Результат: Прочитав і не відповів'))
+  assert.ok(!out.text.includes('Без тексту'))
+  assert.deepEqual(F.pitchExport([deal({})], { ignoreDays: 10 }, now), { text: '', count: 0 })
+})
+
+test('прочитали: позначка «прочитав» або відповідь', () => {
+  const t = F.totals([deal({ viewedAt: NOW.getTime() }), deal({ status: 'replied', repliedAt: NOW.getTime() }), deal({})], [], S, F.periodRange('month', 0, NOW))
+  assert.equal(t.viewed, 2)
+})
+
+test('конекти рахуються лише для Upwork-пропозицій', () => {
+  const r = F.periodRange('month', 0, NOW)
+  const t = F.totals([deal({ connects: 16 }), deal({ connects: 16, platform: 'fh' })], [], S, r)
+  assert.equal(t.connects, 16)
+})
+
 test('темп: «присів» — помітно менше звичного тижня', () => {
   const now = NOW.getTime()
   const usual = Array.from({ length: 20 }, (_, i) => deal({ sentAt: now - 8 * DAY - i * DAY })) // 20 за 4 тижні = 5 на тиждень

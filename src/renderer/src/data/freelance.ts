@@ -4,9 +4,9 @@
  */
 import { useLiveQuery } from 'dexie-react-hooks'
 import { now } from '@/lib/time'
-import { db, type Currency, type Deal, type DealStatus, type FreelanceSettings, type Money, type Platform } from './db'
-import { captureToInbox, complete, takeToToday, touch, type Placement } from './tasks'
-import { parseEntry, sentSince, statusPatch } from './freelanceStats'
+import { db, type Currency, type Deal, type DealStatus, type FreelanceSettings, type Money, type Platform, type Task } from './db'
+import { captureToInbox, complete, takeToToday, touch, update, type Placement } from './tasks'
+import { convert, fmtMoney, parseEntry, sentSince, statusPatch } from './freelanceStats'
 
 export const DEFAULT_SETTINGS: FreelanceSettings = {
   type: 'settings',
@@ -76,7 +76,8 @@ const uid = () => crypto.randomUUID()
 const round2 = (n: number) => Math.round(n * 100) / 100
 
 export type EntryResult =
-  | { ok: true; id: string; kind: 'proposal' | 'income' | 'expense'; text: string }
+  /** restore — налаштування, які запис змінив сам (ціна конекту): «Скасувати» повертає й їх */
+  | { ok: true; id: string; kind: 'proposal' | 'income' | 'expense'; text: string; restore?: Partial<FreelanceSettings> }
   | { ok: false; error: string }
 
 /**
@@ -130,19 +131,81 @@ export async function addEntry(input: string, fallback: Platform, s: FreelanceSe
     dirty: 1,
   }
   await db.freelance.add(money)
-  return { ok: true, id: money.id, kind: p.kind, text: p.kind === 'income' ? 'Оплату записано' : 'Витрату записано' }
+  if (p.kind === 'income') return { ok: true, id: money.id, kind: p.kind, text: 'Оплату записано' }
+  if (p.category !== 'connects') return { ok: true, id: money.id, kind: p.kind, text: 'Витрату записано' }
+  // Купівля конектів: ціна одного конекту береться з неї сама — далі кожна пропозиція рахує її, а не типову
+  if (p.connects) {
+    const connectPrice = Math.round((convert(p.amount, currency, 'USD', s.rate) / p.connects) * 1000) / 1000
+    if (connectPrice > 0 && connectPrice !== s.connectPrice) {
+      await saveSettings({ connectPrice })
+      return {
+        ok: true,
+        id: money.id,
+        kind: p.kind,
+        text: `Конекти записано · ціна конекту тепер ${fmtMoney(connectPrice, 'USD')}`,
+        restore: { connectPrice: s.connectPrice },
+      }
+    }
+  }
+  return { ok: true, id: money.id, kind: p.kind, text: 'Конекти записано · їхню ціну вже рахують пропозиції' }
 }
 
 export const updateDeal = (id: string, patch: Partial<Deal>) => db.freelance.update(id, touch(patch) as never)
 export const removeRecord = (id: string) => db.freelance.update(id, touch({ deleted: 1 as const }) as never)
 export const restoreRecord = (id: string) => db.freelance.update(id, touch({ deleted: 0 as const }) as never)
 
+/** Те, що змінює закриття чи відкриття задачі: «Скасувати» повертає саме це, без перерозкладу дня */
+type TaskPlace = Pick<Task, 'id' | 'status' | 'kind' | 'planDate' | 'doneAt' | 'order' | 'inboxAt' | 'staleAt' | 'stepsDone'>
+
+/** Зліпок до зміни статусу чи оплати: «Скасувати» повертає замовлення й задачу точно як було й не створює нових задач */
+export interface DealUndo {
+  dealId: string
+  deal: Pick<Deal, 'status' | 'repliedAt' | 'hiredAt' | 'doneAt'>
+  task: TaskPlace | null
+  /** Коли зроблено зміну — щоб прибрати запис «Готово», який лишив повтор задачі */
+  at: number
+  /** Оплата, яку треба прибрати */
+  moneyId?: string
+}
+
+async function snapshot(deal: Deal, at: number): Promise<DealUndo> {
+  const fresh = await db.freelance.get(deal.id)
+  const d = fresh?.type === 'deal' ? fresh : deal
+  const t = d.taskId ? await db.tasks.get(d.taskId) : undefined
+  return {
+    dealId: d.id,
+    deal: { status: d.status, repliedAt: d.repliedAt ?? null, hiredAt: d.hiredAt ?? null, doneAt: d.doneAt ?? null },
+    task:
+      t && !t.deleted
+        ? { id: t.id, status: t.status, kind: t.kind, planDate: t.planDate, doneAt: t.doneAt, order: t.order, inboxAt: t.inboxAt, staleAt: t.staleAt, stepsDone: t.stepsDone }
+        : null,
+    at,
+  }
+}
+
+/** «Скасувати» після статусу чи оплати */
+export async function undoDeal(u: DealUndo) {
+  if (u.moneyId) await removeRecord(u.moneyId)
+  await updateDeal(u.dealId, u.deal)
+  if (!u.task) return
+  const { id, ...place } = u.task
+  await update(id, place)
+  // Задача з повтором, закрита цією зміною, лишила окремий запис у «Готово» — він уже зайвий
+  const copies = await db.tasks.filter((x) => x.repeatOf === id && !x.deleted && (x.doneAt ?? 0) >= u.at).toArray()
+  for (const c of copies) await update(c.id, { deleted: 1 })
+}
+
 /**
  * Новий статус одним кліком. Найняли — задача Kast з'являється сама (у Вхідні чи на сьогодні, як у налаштуваннях);
- * виконано — задача теж закривається. Повертає, куди лягла задача, щоб показати це в підказці.
+ * виконано — задача теж закривається. Повертає, куди лягла задача, щоб показати це в підказці, і зліпок для «Скасувати».
  */
-export async function setDealStatus(deal: Deal, status: DealStatus, s: FreelanceSettings): Promise<{ placed: Placement | 'none'; taskId: string | null }> {
+export async function setDealStatus(
+  deal: Deal,
+  status: DealStatus,
+  s: FreelanceSettings,
+): Promise<{ placed: Placement | 'none'; taskId: string | null; undo: DealUndo }> {
   const t = now()
+  const undo = await snapshot(deal, t)
   const patch: Partial<Deal> = statusPatch(deal, status, t)
 
   let placed: Placement | 'none' = 'none'
@@ -157,13 +220,18 @@ export async function setDealStatus(deal: Deal, status: DealStatus, s: Freelance
   // Задача йде слідом за замовленням: виконано — закривається; повернули в роботу — відкривається знову
   if (alive && status === 'done' && task.status !== 'done') await complete(task.id, true)
   if (alive && status === 'hired' && task.status === 'done') await complete(task.id, false)
-  return { placed, taskId: patch.taskId ?? deal.taskId ?? null }
+  return { placed, taskId: patch.taskId ?? deal.taskId ?? null, undo }
 }
 
-/** Оплата за замовлення: сума — домовлена (або вказана), комісія — за відсотком платформи */
-export async function markPaid(deal: Deal, s: FreelanceSettings, amount = deal.amount, currency: Currency = deal.currency) {
+/**
+ * Оплата за замовлення: сума — домовлена (або вказана), комісія — за відсотком платформи.
+ * Замовлення вже виконане й оплачене (другий клік, поки список не оновився) — нічого не записуємо.
+ * Повертає зліпок для «Скасувати»: оплата зникає, замовлення й задача — як були до неї.
+ */
+export async function markPaid(deal: Deal, s: FreelanceSettings, amount = deal.amount, currency: Currency = deal.currency): Promise<DealUndo | null> {
   if (!amount) return null
   const t = now()
+  const undo = await snapshot(deal, t)
   const money: Money = {
     type: 'money',
     id: uid(),
@@ -180,8 +248,21 @@ export async function markPaid(deal: Deal, s: FreelanceSettings, amount = deal.a
     deleted: 0,
     dirty: 1,
   }
-  await db.freelance.add(money)
+  const added = await db.transaction('rw', db.freelance, async () => {
+    const fresh = await db.freelance.get(deal.id)
+    if (fresh?.type === 'deal' && fresh.status === 'done' && (await isPaid(deal.id))) return false
+    await db.freelance.add(money)
+    return true
+  })
+  if (!added) return null
   // Оплатили, а «виконано» ще не натиснули — замовлення явно здане
   if (deal.status !== 'done') await setDealStatus({ ...deal }, 'done', s)
-  return money.id
+  return { ...undo, moneyId: money.id }
 }
+
+const isPaid = async (dealId: string) =>
+  (await db.freelance
+    .where('type')
+    .equals('money')
+    .filter((m) => m.type === 'money' && !m.deleted && m.kind === 'income' && m.dealId === dealId)
+    .count()) > 0

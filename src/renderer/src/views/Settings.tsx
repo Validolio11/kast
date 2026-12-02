@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Button, Modal, SettingRow, Stepper, Switch, useToast } from '@/design-system'
+import { Button, GroupTitle, Modal, SettingRow, Stepper, Switch, useToast, type IconName } from '@/design-system'
 import { checkForUpdates, installUpdate, prettyHotkey, useSettings, useUpdateState } from '@/lib/hooks'
 import { SyncSection } from '@/sync/SyncSection'
 import { exportBackup, importBackup } from '@/data/backup'
@@ -16,20 +16,20 @@ export function Settings({ open, onClose }: { open: boolean; onClose: () => void
       {/* Дві колонки, щоб усе вміщалось без прокрутки; у вузькому вікні — одна */}
       <div className="grid grid-cols-2 items-start gap-3 pb-2 max-[900px]:grid-cols-1">
         <div className="flex flex-col gap-3">
-          <Group title="Синхронізація">
+          <Group icon="refresh" title="Синхронізація">
             <SyncSection />
           </Group>
-          <Group title={`Дані й версія ${getAppVersion()}`}>
+          <Group icon="archive" title={`Дані й версія ${getAppVersion()}`}>
             <BackupRow />
             {(isDesktop || isNativeMobile) && <UpdateRow />}
           </Group>
           {isDesktop && (
-            <Group title="Google">
+            <Group icon="listChecks" title="Google">
               <GoogleTasksRow />
             </Group>
           )}
         </div>
-        <Group title="Поведінка">
+        <Group icon="cog" title="Поведінка">
           {isDesktop && (
             <SettingRow title="Швидкий запис" text="Працює з будь-якої програми">
               <HotkeyInput
@@ -165,11 +165,13 @@ function UpdateRow() {
   )
 }
 
-/** Група налаштувань: картка canvas усередині діалогу tile */
-function Group({ title, children }: { title: string; children: React.ReactNode }) {
+/** Група налаштувань: картка canvas усередині діалогу tile; іконка — щоб групу знаходило око (docs/design-markers.md) */
+function Group({ icon, title, children }: { icon: IconName; title: string; children: React.ReactNode }) {
   return (
     <section className="settings-group flex flex-col gap-1 rounded-card bg-canvas px-5 py-4">
-      <h3 className="px-1 pb-1 text-[13px] font-extrabold text-grey">{title}</h3>
+      <GroupTitle icon={icon} className="px-1 pb-1">
+        {title}
+      </GroupTitle>
       {children}
     </section>
   )

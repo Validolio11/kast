@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Button, Card, CheckCircle, cn, ContextMenu, EnteringContext, Icon, PageGrid, PulseChip, RoundButton, SegTabs, Stepper, useToast, type MenuAction } from '@/design-system'
+import { Button, Card, CheckCircle, cn, ContextMenu, EnteringContext, GroupTitle, Icon, PageGrid, PulseChip, RoundButton, SegTabs, Stepper, useToast, type IconName, type MenuAction } from '@/design-system'
 import { WHEN_OPTIONS } from '@/components/TaskRow'
 import { pauseTimer, PRESETS, resetTimer, secondsLeft, startTimer, timerOf, useTimers } from '@/lib/timebox'
 import { useEntering } from '@/components/Page'
@@ -82,10 +82,10 @@ export function Focus({ id, onClose }: { id: string; onClose: () => void }) {
               <Card className="focus-meta flex flex-col gap-4 p-7">
                 {isToday ? (
                   <>
-                    <Group label="Коли зроблю">
+                    <Group icon="clock" label="Коли зроблю">
                       <SegTabs compact label="Коли зроблю" surface="canvas" value={task.when} options={WHEN_FOCUS} onChange={(when) => update(task.id, { when })} />
                     </Group>
-                    <Group label="Вага">
+                    <Group icon="gauge" label="Вага">
                       <SegTabs
                         compact
                         label="Вага задачі"
@@ -412,7 +412,7 @@ function RepeatGroup({ task }: { task: Task }) {
   const n = task.repeat ?? 0
   const mode = !n ? 'off' : n === 1 ? 'daily' : 'every'
   return (
-    <Group label="Повтор">
+    <Group icon="repeat" label="Повтор">
       <SegTabs
         compact
         label="Повтор"
@@ -444,7 +444,7 @@ function SpentGroup({ task }: { task: Task }) {
   const m = task.spentMin ?? 0
   const shift = (min: number) => addSpent(task.id, min * 60_000)
   return (
-    <Group label={task.dealId ? 'Витрачено на замовлення' : 'Витрачено'}>
+    <Group icon="timer" label={task.dealId ? 'Витрачено на замовлення' : 'Витрачено'}>
       <div className="flex items-center gap-2">
         <span className="min-w-0 flex-1 text-[22px] font-extrabold tracking-[-0.02em] tabular-nums">{fmtMinutes(m)}</span>
         <Button size="sm" variant="steel" onClick={() => shift(-15)} disabled={m <= 0}>
@@ -458,10 +458,11 @@ function SpentGroup({ task }: { task: Task }) {
   )
 }
 
-function Group({ label, children }: { label: string; children: React.ReactNode }) {
+/** Група властивостей задачі; іконка — щоб групу знаходило око (docs/design-markers.md) */
+function Group({ icon, label, children }: { icon: IconName; label: string; children: React.ReactNode }) {
   return (
     <div className="flex flex-col gap-3">
-      <span className="text-[13px] font-extrabold text-grey">{label}</span>
+      <GroupTitle icon={icon}>{label}</GroupTitle>
       {children}
     </div>
   )

@@ -3,17 +3,35 @@
  * статуси одним кліком, решту Kast робить сам: проігнороване старіє саме, найм створює задачу,
  * закрита задача закриває замовлення, оплата бере домовлену суму й комісію платформи.
  */
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Button, CaptureField, cn, Icon, ListSection, Modal, PulseChip, PulseRow, RoundButton, RowAction, SegTabs, SettingRow, Stepper, useToast, type IconName } from '@/design-system'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  Button,
+  CaptureField,
+  cn,
+  Icon,
+  ListSection,
+  Modal,
+  PulseChip,
+  PulseRow,
+  RoundButton,
+  RowAction,
+  SegTabs,
+  SettingRow,
+  StagePips,
+  Stepper,
+  useToast,
+  type IconName,
+  type MarkerTone,
+} from '@/design-system'
 import { Page } from '@/components/Page'
 import { FreelanceSide } from '@/components/FreelanceSide'
-import { addEntry, markPaid, removeRecord, restoreRecord, saveSettings, setDealStatus, updateDeal, useFreelance, type FreelanceData } from '@/data/freelance'
-import { effectiveStatus, fmtMinutes, fmtMoney, parseEntry, PLATFORMS, platformLabel, type Period } from '@/data/freelanceStats'
+import { addEntry, markPaid, removeRecord, restoreRecord, saveSettings, setDealStatus, undoDeal, updateDeal, useFreelance, type FreelanceData } from '@/data/freelance'
+import { DAY_MS, effectiveStatus, fmtMinutes, fmtMoney, parseEntry, pitchExport, PLATFORMS, platformLabel, STAGE, type Period } from '@/data/freelanceStats'
 import type { Currency, Deal, DealStatus, FreelanceSettings, Money, Platform } from '@/data/db'
-import { age, fmtShortDay, now } from '@/lib/time'
+import { age, fmtShortDay, now, pluralWord } from '@/lib/time'
 
 const PLATFORM_KEY = 'kast.freelance.platform'
-const CATEGORY: Record<string, string> = { ads: 'Реклама', subscription: 'Підписка', other: 'Витрата' }
+const CATEGORY: Record<string, string> = { ads: 'Реклама', subscription: 'Підписка', connects: 'Конекти', other: 'Витрата' }
 const PLATFORM_TABS = PLATFORMS.map(({ value, short }) => ({ value, label: short }))
 
 export function Freelance({ captureRef, onOpen }: { captureRef: React.RefObject<HTMLInputElement | null>; onOpen: (id: string) => void }) {
@@ -23,13 +41,32 @@ export function Freelance({ captureRef, onOpen }: { captureRef: React.RefObject<
   const [editing, setEditing] = useState<string | null>(null)
   const [paying, setPaying] = useState<Deal | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const toast = useToast()
+
+  /** Усі заявки з текстом і результатом — у буфер обміну, щоб вставити в чат з AI */
+  const exportForAI = async () => {
+    if (!data) return
+    const { text, count } = pitchExport(data.deals, data.settings, now())
+    if (!count) return toast({ kind: 'info', title: 'Ще нема заявок з текстом', text: 'Відкрийте пропозицію й вставте текст, який надіслали клієнту' })
+    try {
+      await navigator.clipboard.writeText(text)
+      toast({ title: `Скопійовано ${count} ${pluralWord(count, ['заявку', 'заявки', 'заявок'])}`, text: 'Вставте в чат з AI — інструкція для аналізу вже всередині' })
+    } catch {
+      toast({ kind: 'error', title: 'Не вдалося скопіювати', text: 'Спробуйте ще раз' })
+    }
+  }
 
   return (
     <Page
       light="Мій"
       heavy="фріланс"
       sub="Пропозиції, клієнти й гроші — одним рядком"
-      actions={<RoundButton icon="settings" label="Налаштування фрілансу" onClick={() => setSettingsOpen(true)} />}
+      actions={
+        <div className="flex gap-2">
+          <RoundButton icon="clipboard" label="Заявки для AI: скопіювати тексти з результатами" onClick={exportForAI} />
+          <RoundButton icon="settings" label="Налаштування фрілансу" onClick={() => setSettingsOpen(true)} />
+        </div>
+      }
       side={data ? <FreelanceSide data={data} period={period} offset={offset} onPeriod={setPeriod} onOffset={setOffset} /> : null}
       main={
         data ? (
@@ -66,7 +103,18 @@ function EntryBar({ captureRef, settings }: { captureRef: React.RefObject<HTMLIn
       setText((cur) => cur || v)
       return toast({ kind: 'info', title: res.error })
     }
-    toast({ title: res.text, action: { label: 'Скасувати', onClick: () => removeRecord(res.id) } })
+    toast({
+      title: res.text,
+      // Текст заявки — головне для аналізу в AI: підказуємо, де його додати
+      text: res.kind === 'proposal' ? 'Текст заявки — клацніть на неї в списку' : undefined,
+      action: {
+        label: 'Скасувати',
+        onClick: async () => {
+          await removeRecord(res.id)
+          if (res.restore) await saveSettings(res.restore)
+        },
+      },
+    })
   }
 
   return (
@@ -95,6 +143,7 @@ function EntryBar({ captureRef, settings }: { captureRef: React.RefObject<HTMLIn
               </PulseChip>
             )}
             {p.kind === 'proposal' && pf === 'upwork' && !p.inbound && <PulseChip tone="outline">{p.connects ?? settings.defaultConnects} конектів</PulseChip>}
+            {p.kind === 'expense' && p.category === 'connects' && !!p.connects && <PulseChip tone="outline">{p.connects} конектів</PulseChip>}
             {p.kind !== 'proposal' && p.amount === undefined && <span className="text-[13px] font-semibold text-muted">допишіть суму</span>}
           </>
         ) : (
@@ -109,6 +158,32 @@ function EntryBar({ captureRef, settings }: { captureRef: React.RefObject<HTMLIn
 
 const STATUS_LABEL: Record<DealStatus, string> = { sent: 'Знову чекає відповіді', ignored: 'Без відповіді', replied: 'Відповіли', hired: 'В роботі', done: 'Виконано' }
 type Group = 'unpaid' | 'hired' | 'replied' | 'sent' | 'ignored' | 'closed'
+
+/** Етапи шляху замовлення — стовпчики на початку рядка показують, докуди дійшло */
+const STAGES = ['Подано', 'Розмова', 'В роботі', 'Виконано', 'Оплачено']
+/** Обсяг роботи (подано, розмова) — violet; найм і гроші — growth; «Без відповіді» — докуди дійшла, тьмяно */
+function stageOf(d: Deal, group: Group): { filled: number; tone: MarkerTone } {
+  switch (group) {
+    case 'closed':
+      return { filled: 5, tone: 'growth' }
+    case 'unpaid':
+      return { filled: 4, tone: 'growth' }
+    case 'hired':
+      return { filled: 3, tone: 'growth' }
+    case 'replied':
+      return { filled: 2, tone: 'violet' }
+    case 'ignored':
+      return { filled: d.repliedAt ? 2 : 1, tone: 'violet' }
+    default:
+      return { filled: 1, tone: 'violet' }
+  }
+}
+
+/** «сьогодні», «вчора», «3 дн тому», «2 тиж тому», «2 груд.» */
+const ago = (ts: number) => {
+  const a = age(ts)
+  return /^\d+ (дн|тиж)$/.test(a) ? `${a} тому` : a
+}
 
 function DealLists({ data, onEdit, onPay, onOpen }: { data: FreelanceData; onEdit: (id: string) => void; onPay: (d: Deal) => void; onOpen: (id: string) => void }) {
   const { deals, money, settings: s, minutesByDeal } = data
@@ -127,9 +202,9 @@ function DealLists({ data, onEdit, onPay, onOpen }: { data: FreelanceData; onEdi
 
   /** Статус одним кліком; «Скасувати» в підказці повертає все, як було */
   const move = async (d: Deal, status: DealStatus) => {
-    const { placed, taskId } = await setDealStatus(d, status, s)
-    // «Скасувати» — той самий шлях назад: дати й задача повертаються разом зі статусом
-    const undo = { label: 'Скасувати', onClick: () => setDealStatus(d, d.status, s) }
+    const { placed, taskId, undo: before } = await setDealStatus(d, status, s)
+    // «Скасувати» повертає дати й задачу точно як було: без нової задачі й без перерозкладу дня
+    const undo = { label: 'Скасувати', onClick: () => undoDeal(before) }
     if (status === 'hired' && placed !== 'none')
       toast({
         title: 'Найняли!',
@@ -138,15 +213,28 @@ function DealLists({ data, onEdit, onPay, onOpen }: { data: FreelanceData; onEdi
       })
     else toast({ title: STATUS_LABEL[status], text: d.title, action: undo })
   }
+  // Другий клік, поки перша оплата ще пишеться, не записує її вдруге
+  const paying = useRef(new Set<string>())
   const pay = async (d: Deal) => {
     if (!d.amount) return onPay(d)
-    const id = await markPaid(d, s)
-    if (id)
-      toast({
-        title: `Оплачено ${fmtMoney(d.amount, d.currency)}`,
-        text: s.fees[d.platform] ? `з комісією ${s.fees[d.platform]}%` : undefined,
-        action: { label: 'Скасувати', onClick: () => removeRecord(id) },
-      })
+    if (paying.current.has(d.id)) return
+    paying.current.add(d.id)
+    try {
+      const paid = await markPaid(d, s)
+      if (paid)
+        toast({
+          title: `Оплачено ${fmtMoney(d.amount, d.currency)}`,
+          text: s.fees[d.platform] ? `з комісією ${s.fees[d.platform]}%` : undefined,
+          action: { label: 'Скасувати', onClick: () => undoDeal(paid) },
+        })
+    } finally {
+      paying.current.delete(d.id)
+    }
+  }
+  /** Клієнт прочитав (на Upwork — «Viewed»): статус лишається, позначка йде в статистику й експорт для AI */
+  const markViewed = async (d: Deal) => {
+    await updateDeal(d.id, { viewedAt: now() })
+    toast({ title: 'Клієнт прочитав', text: d.title, action: { label: 'Скасувати', onClick: () => updateDeal(d.id, { viewedAt: null }) } })
   }
   const del = async (d: Deal) => {
     await removeRecord(d.id)
@@ -154,13 +242,28 @@ function DealLists({ data, onEdit, onPay, onOpen }: { data: FreelanceData; onEdi
   }
   const act = (icon: IconName, label: string, onClick: () => void) => <RowAction key={label} icon={icon} label={label} onClick={onClick} />
 
-  const row = (d: Deal, actions: ReactNode[], muted?: boolean) => {
+  const row = (d: Deal, group: Group, actions: ReactNode[], muted?: boolean) => {
     const min = minutesByDeal.get(d.id)
+    const st = stageOf(d, group)
+    // Скільки з ignoreDays заявка вже мовчить — та сама шкала старіння, що й у Вхідних
+    const waited = group === 'sent' ? (now() - d.sentAt) / (s.ignoreDays * DAY_MS) : 0
+    const waitedDays = Math.floor((now() - d.sentAt) / DAY_MS)
     return (
       <PulseRow
         key={d.id}
+        leading={<StagePips steps={STAGES.length} filled={st.filled} tone={st.tone} dim={muted} label={`Етап ${st.filled} з ${STAGES.length}: ${STAGES[st.filled - 1]}`} />}
         title={d.title}
-        sub={[platformLabel(d.platform), d.client, d.jobType, age(d.sentAt)].filter(Boolean).join(' · ')}
+        sub={[
+          platformLabel(d.platform),
+          d.client,
+          d.jobType,
+          d.viewedAt && STAGE[d.status] < 1 ? 'прочитав' : '',
+          d.pitch?.trim() ? 'з текстом' : '',
+          group === 'unpaid' && d.doneAt ? `виконано ${ago(d.doneAt)}` : age(d.sentAt),
+        ]
+          .filter(Boolean)
+          .join(' · ')}
+        age={waited > 0 ? { value: waited, tip: `Мовчить ${waitedDays} з ${s.ignoreDays} дн — потім сама піде в «Без відповіді»` } : undefined}
         meta={
           min || d.amount ? (
             <>
@@ -193,37 +296,48 @@ function DealLists({ data, onEdit, onPay, onOpen }: { data: FreelanceData; onEdi
         </div>
       )}
       {groups.unpaid.length > 0 && (
-        <ListSection title="Чекає оплати" count={groups.unpaid.length}>
-          {groups.unpaid.map((d) => row(d, [act('download', d.amount ? `Оплачено ${fmtMoney(d.amount, d.currency)}` : 'Оплачено', () => pay(d)), act('undo', 'Повернути в роботу', () => move(d, 'hired'))]))}
+        <ListSection icon="wallet" title="Чекає оплати" count={groups.unpaid.length}>
+          {groups.unpaid.map((d) =>
+            row(d, 'unpaid', [act('download', d.amount ? `Оплачено ${fmtMoney(d.amount, d.currency)}` : 'Оплачено', () => pay(d)), act('undo', 'Повернути в роботу', () => move(d, 'hired'))]),
+          )}
         </ListSection>
       )}
       {groups.hired.length > 0 && (
-        <ListSection title="В роботі" count={groups.hired.length}>
+        <ListSection icon="briefcase" title="В роботі" count={groups.hired.length}>
           {groups.hired.map((d) =>
-            row(d, [act('check', 'Виконано', () => move(d, 'done')), act('download', 'Оплачено', () => pay(d)), d.taskId && act('arrowUpRight', 'Відкрити задачу', () => onOpen(d.taskId!))]),
+            row(d, 'hired', [
+              act('check', 'Виконано', () => move(d, 'done')),
+              act('download', 'Оплачено', () => pay(d)),
+              d.taskId && act('arrowUpRight', 'Відкрити задачу', () => onOpen(d.taskId!)),
+            ]),
           )}
         </ListSection>
       )}
       {groups.replied.length > 0 && (
-        <ListSection title="Розмови" count={groups.replied.length}>
-          {groups.replied.map((d) => row(d, [act('check', 'Найняли', () => move(d, 'hired')), act('archive', 'Не вийшло', () => move(d, 'ignored'))]))}
+        <ListSection icon="mail" title="Розмови" count={groups.replied.length}>
+          {groups.replied.map((d) => row(d, 'replied', [act('check', 'Найняли', () => move(d, 'hired')), act('archive', 'Не вийшло', () => move(d, 'ignored'))]))}
         </ListSection>
       )}
       {groups.sent.length > 0 && (
-        <ListSection title="Чекають відповіді" count={groups.sent.length}>
+        <ListSection icon="send" title="Чекають відповіді" count={groups.sent.length}>
           {groups.sent.map((d) =>
-            row(d, [act('mail', 'Відповіли', () => move(d, 'replied')), act('check', 'Найняли', () => move(d, 'hired')), act('archive', 'Без відповіді', () => move(d, 'ignored'))]),
+            row(d, 'sent', [
+              !d.viewedAt && act('eye', 'Прочитав', () => markViewed(d)),
+              act('mail', 'Відповіли', () => move(d, 'replied')),
+              act('check', 'Найняли', () => move(d, 'hired')),
+              act('archive', 'Без відповіді', () => move(d, 'ignored')),
+            ]),
           )}
         </ListSection>
       )}
       {groups.ignored.length > 0 && (
-        <ListSection title="Без відповіді" count={groups.ignored.length} collapsible defaultOpen={false}>
-          {groups.ignored.map((d) => row(d, [act('mail', 'Все ж відповіли', () => move(d, 'replied'))], true))}
+        <ListSection icon="archive" title="Без відповіді" count={groups.ignored.length} collapsible defaultOpen={false}>
+          {groups.ignored.map((d) => row(d, 'ignored', [act('mail', 'Все ж відповіли', () => move(d, 'replied'))], true))}
         </ListSection>
       )}
       {groups.closed.length > 0 && (
-        <ListSection title="Завершені" count={groups.closed.length} collapsible defaultOpen={false}>
-          {groups.closed.map((d) => row(d, [], true))}
+        <ListSection icon="check" title="Завершені" count={groups.closed.length} collapsible defaultOpen={false}>
+          {groups.closed.map((d) => row(d, 'closed', [], true))}
         </ListSection>
       )}
       {money.length > 0 && <MoneyList money={money} />}
@@ -238,12 +352,16 @@ function MoneyList({ money }: { money: Money[] }) {
     toast({ kind: 'info', icon: 'trash', title: 'Запис видалено', action: { label: 'Скасувати', onClick: () => restoreRecord(m.id) } })
   }
   return (
-    <ListSection title="Гроші" count={money.length} collapsible defaultOpen={false}>
+    <ListSection icon="table" title="Гроші" count={money.length} collapsible defaultOpen={false}>
       {money.slice(0, 50).map((m) => (
         <PulseRow
           key={m.id}
           title={m.note || (m.kind === 'income' ? 'Оплата' : CATEGORY[m.category ?? 'other'])}
-          sub={[platformLabel(m.platform), m.kind === 'income' ? 'оплата' : CATEGORY[m.category ?? 'other'].toLowerCase(), fmtShortDay(m.at)].join(' · ')}
+          sub={[
+            platformLabel(m.platform),
+            m.kind === 'income' ? 'оплата' : m.category === 'connects' ? 'купівля конектів, рахується в пропозиціях' : CATEGORY[m.category ?? 'other'].toLowerCase(),
+            fmtShortDay(m.at),
+          ].join(' · ')}
           meta={
             <span className={cn('font-bold tabular-nums', m.kind === 'income' ? 'text-growth' : 'text-soft')}>
               {m.kind === 'income' ? '+' : '−'}
@@ -280,6 +398,9 @@ function DealEditor({ deal, data, onClose, onOpen }: { deal: Deal | null; data: 
   const clients = useMemo(() => [...new Set(data.deals.map((d) => d.client?.trim()).filter(Boolean) as string[])], [data.deals])
   const min = deal ? data.minutesByDeal.get(deal.id) : undefined
   const set = (patch: Partial<Deal>) => deal && updateDeal(deal.id, patch)
+  // Конекти бувають лише в Upwork-пропозиції; повернулись до неї — свої конекти або типові, щоб витрати не зникли
+  const connectsFor = (platform: Platform, inbound: 0 | 1) =>
+    platform === 'upwork' && !inbound ? deal?.connects || data.settings.defaultConnects : 0
   return (
     <Modal open={!!deal} onClose={onClose} title={deal?.title || 'Замовлення'} description={deal ? `${platformLabel(deal.platform)} · ${fmtShortDay(deal.sentAt)}` : undefined}>
       {deal && (
@@ -289,12 +410,14 @@ function DealEditor({ deal, data, onClose, onOpen }: { deal: Deal | null; data: 
             <Field label="Клієнт" value={deal.client ?? ''} list={clients} onSave={(client) => set({ client: client.trim() || undefined })} />
             <Field label="Тип роботи" value={deal.jobType ?? ''} list={jobs} placeholder="Експлейнер, лого…" onSave={(jobType) => set({ jobType: jobType.trim() || undefined })} />
           </div>
+          <PitchField value={deal.pitch ?? ''} onSave={(pitch) => set({ pitch: pitch.trim() ? pitch : undefined })} />
           <div className="flex items-end gap-3">
             <Field label="Сума" value={deal.amount ? String(deal.amount) : ''} inputMode="decimal" placeholder="0" onSave={(v) => set({ amount: toNumber(v) > 0 ? toNumber(v) : undefined })} />
             <SegTabs label="Валюта" surface="canvas" value={deal.currency} options={CURRENCIES} onChange={(currency) => set({ currency })} />
           </div>
           <Label text="Платформа">
-            <SegTabs compact label="Платформа" surface="canvas" value={deal.platform} options={PLATFORM_TABS} onChange={(platform) => set({ platform, connects: platform === 'upwork' ? deal.connects : 0 })} />
+            {/* Не Upwork — конектів 0 (так рахують і старіші версії на інших пристроях); назад на Upwork — типова кількість, а не нуль */}
+            <SegTabs compact label="Платформа" surface="canvas" value={deal.platform} options={PLATFORM_TABS} onChange={(platform) => set({ platform, connects: connectsFor(platform, deal.inbound) })} />
           </Label>
           <Label text="Статус">
             <SegTabs compact label="Статус" surface="canvas" value={deal.status === 'ignored' ? 'sent' : deal.status} options={STATUSES} onChange={(st) => setDealStatus(deal, st, data.settings)} />
@@ -302,6 +425,21 @@ function DealEditor({ deal, data, onClose, onOpen }: { deal: Deal | null; data: 
           {deal.platform === 'upwork' && !deal.inbound && (
             <SettingRow title="Конекти" text="Скільки пішло на цю пропозицію">
               <Stepper size="sm" label="Конекти" value={deal.connects} min={0} max={100} onChange={(connects) => set({ connects })} />
+            </SettingRow>
+          )}
+          {/* Прочитав — лише поки клієнт не відповів: відповідь і так означає, що прочитав */}
+          {!deal.inbound && STAGE[deal.status] < 1 && !deal.repliedAt && (
+            <SettingRow title="Клієнт прочитав" text="На Upwork — «Viewed»: видно, чи заявку відкривали">
+              <SegTabs
+                label="Клієнт прочитав"
+                surface="canvas"
+                value={deal.viewedAt ? 'yes' : 'no'}
+                options={[
+                  { value: 'no', label: 'Ні' },
+                  { value: 'yes', label: 'Так' },
+                ]}
+                onChange={(v) => set({ viewedAt: v === 'yes' ? now() : null })}
+              />
             </SettingRow>
           )}
           <SettingRow title="Клієнт прийшов сам" text="Запрошення чи повідомлення — не рахується як пропозиція">
@@ -313,7 +451,10 @@ function DealEditor({ deal, data, onClose, onOpen }: { deal: Deal | null; data: 
                 { value: 'no', label: 'Ні' },
                 { value: 'yes', label: 'Так' },
               ]}
-              onChange={(v) => set({ inbound: v === 'yes' ? 1 : 0, connects: v === 'yes' ? 0 : deal.connects })}
+              onChange={(v) => {
+                const inbound = v === 'yes' ? 1 : 0
+                set({ inbound, connects: connectsFor(deal.platform, inbound) })
+              }}
             />
           </SettingRow>
           {deal.taskId && (
@@ -350,12 +491,19 @@ function PayDialog({ deal, settings, onClose }: { deal: Deal | null; settings: F
     setV('')
     setCur(deal.currency)
   }, [deal])
+  // Enter двічі поспіль — одна оплата
+  const busy = useRef(false)
   const save = async () => {
     const n = toNumber(v)
-    if (!deal || !(n > 0)) return
-    const id = await markPaid(deal, settings, n, cur)
-    onClose()
-    if (id) toast({ title: `Оплачено ${fmtMoney(n, cur)}`, action: { label: 'Скасувати', onClick: () => removeRecord(id) } })
+    if (!deal || !(n > 0) || busy.current) return
+    busy.current = true
+    try {
+      const paid = await markPaid(deal, settings, n, cur)
+      onClose()
+      if (paid) toast({ title: `Оплачено ${fmtMoney(n, cur)}`, action: { label: 'Скасувати', onClick: () => undoDeal(paid) } })
+    } finally {
+      busy.current = false
+    }
   }
   return (
     <Modal
@@ -452,6 +600,40 @@ function Label({ text, children }: { text: string; children: ReactNode }) {
       <span className="px-1 text-[13px] font-extrabold text-grey">{text}</span>
       {children}
     </div>
+  )
+}
+
+/**
+ * Текст заявки: як надіслали клієнту, з абзацами. Зберігається, коли виходите з поля (Enter — новий рядок).
+ * Потім усе йде в «Заявки для AI» разом із результатом.
+ */
+function PitchField({ value, onSave }: { value: string; onSave: (v: string) => void }) {
+  const [v, setV] = useState(value)
+  useEffect(() => setV(value), [value])
+  // Вікно закрили Escape чи кліком повз — blur не настає, а текст заявки губити не можна: зберігаємо при закритті
+  const latest = useRef({ v, value, onSave })
+  latest.current = { v, value, onSave }
+  useEffect(
+    () => () => {
+      const { v: cur, value: saved, onSave: save } = latest.current
+      if (cur !== saved) save(cur)
+    },
+    [],
+  )
+  const words = v.trim() ? v.trim().split(/\s+/).length : 0
+  return (
+    <Label text="Текст заявки">
+      <textarea
+        value={v}
+        onChange={(e) => setV(e.target.value)}
+        onBlur={() => v !== value && onSave(v)}
+        rows={5}
+        placeholder="Вставте текст, який надіслали клієнту, — для аналізу в AI: що спрацювало, а що ні"
+        aria-label="Текст заявки"
+        className="min-h-32 w-full min-w-0 resize-y rounded-[24px] bg-canvas px-5 py-3.5 text-[15px] leading-[1.45] font-semibold text-paper caret-growth outline-none placeholder:text-muted focus:shadow-[inset_0_0_0_2px_var(--color-growth)]"
+      />
+      {words > 0 && <span className="px-1 text-[12px] font-semibold text-muted tabular-nums">{words} {pluralWord(words, ['слово', 'слова', 'слів'])}</span>}
+    </Label>
   )
 }
 

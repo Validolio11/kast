@@ -43,6 +43,31 @@ const CONNECTS = /^(конект\p{L}*|connects?)$/iu
 /** Слово без розділових знаків по краях (кома після слова не заважає впізнати платформу) */
 const bare = (w: string) => w.toLowerCase().replace(/^[^\p{L}\p{N}$₴]+|[^\p{L}\p{N}$₴]+$/gu, '')
 
+const GROUPED = /(?<![\d.,])\d{1,3}(?:[   ]\d{3})+(?!\d)/g
+const CURRENCY_AFTER = /^(?:[.,]\d{1,2})?\s*(?:[$₴]|usd|uah|грн|дол|бакс|гривн)/iu
+const CONNECTS_AFTER = /^\s*(?:конект|connect)/iu
+
+/**
+ * «1 200 грн» → «1200 грн»: тисячі через пробіл — звичний український запис.
+ * В оплаті й витраті число завжди сума; у пропозиції — лише з валютою поруч, щоб «5 100$» не з'їло «5 відео».
+ * Трійка перед «конектів» — їхня кількість, не тисячі: «−$15 100 конектів» — це $15 за 100 конектів.
+ */
+function joinThousands(text: string, money: boolean) {
+  return text.replace(GROUPED, (m: string, at: number) => fold(m, text[at - 1] ?? '', text.slice(at + m.length), money))
+}
+
+function fold(m: string, before: string, after: string, money: boolean): string {
+  if (CONNECTS_AFTER.test(after)) {
+    // Остання трійка відходить конектам, решта — сума: «$1 500 100 конектів» → «$1500 100 конектів»
+    const cut = m.search(/\s\d{3}$/)
+    const head = m.slice(0, cut)
+    const tail = m.slice(cut)
+    return (/\s/.test(head) ? fold(head, before, tail + after, money) : head) + tail
+  }
+  const priced = /[$₴]/.test(before) || CURRENCY_AFTER.test(after)
+  return money || priced ? m.replace(/\s/g, '') : m
+}
+
 /**
  * Один рядок — один запис. «+» на початку — дохід, «−» — витрата, інакше — пропозиція.
  * Платформа впізнається словом (upwork, fh, fiverr, прямий), сума — числом з $ або грн, конекти — «16 конектів».
@@ -53,6 +78,7 @@ export function parseEntry(input: string): Parsed {
   if (/^\+/.test(text)) kind = 'income'
   else if (/^[-−–]/.test(text)) kind = 'expense'
   if (kind !== 'proposal') text = text.slice(1).trim()
+  text = joinThousands(text, kind !== 'proposal')
 
   const out: Parsed = { kind, title: '' }
   const words = text.split(/\s+/).filter(Boolean)
@@ -102,7 +128,15 @@ export function parseEntry(input: string): Parsed {
   out.title = keep.join(' ').replace(/^[,.;:\s—–-]+|[,;:\s—–-]+$/g, '')
   if (kind === 'expense') {
     const t = out.title.toLowerCase()
-    out.category = /реклам|\bads?\b|promot|промо|таргет/.test(t) ? 'ads' : /підпис|subscri|plus|membership|тариф|\bpro\b/.test(t) ? 'subscription' : 'other'
+    // «−$15 100 конектів»: число з «конектів» уже забране з назви, тож купівлю видно й за ним
+    out.category =
+      out.connects !== undefined || /конект|connect/.test(t)
+        ? 'connects'
+        : /реклам|\bads?\b|promot|промо|таргет/.test(t)
+          ? 'ads'
+          : /підпис|subscri|plus|membership|тариф|\bpro\b/.test(t)
+            ? 'subscription'
+            : 'other'
   }
   return out
 }
@@ -232,6 +266,8 @@ export function statusPatch(d: Pick<Deal, 'status' | 'repliedAt' | 'hiredAt' | '
 export interface Totals {
   proposals: number
   connects: number
+  /** З поданих: скільки клієнт хоча б прочитав (відповідь теж означає, що прочитав) */
+  viewed: number
   /** З поданих у цей період: скільки відповіли й скільки найняли */
   replied: number
   hiredFromProposals: number
@@ -246,7 +282,7 @@ export interface Totals {
   repeatClients: number
   avgCheck: number | null
   costPerClient: number | null
-  /** Години на замовлення, завершені в цей період, і чистий дохід за годину по них */
+  /** Години на замовлення, завершені в цей період, і чистий дохід за годину по оплачених з них */
   hours: number
   hourly: number | null
 }
@@ -266,7 +302,8 @@ export function totals(
   const to = (n: number, c: Currency) => convert(n, c, s.show, s.rate)
 
   const sent = ds.filter((d) => !d.inbound && inRange(d.sentAt, r))
-  const connects = sent.reduce((a, d) => a + (d.connects || 0), 0)
+  // Конекти — лише Upwork (захист для старих записів, у яких лишились конекти іншої платформи)
+  const connects = sent.reduce((a, d) => a + (d.platform === 'upwork' ? d.connects || 0 : 0), 0)
   const hiredDeals = ds.filter((d) => inRange(d.hiredAt, r))
 
   let gross = 0
@@ -277,7 +314,9 @@ export function totals(
     if (m.kind === 'income') {
       gross += to(m.amount, m.currency)
       fees += to(m.fee || 0, m.currency)
-    } else spend[m.category ?? 'other'] += to(m.amount, m.currency)
+    }
+    // Купівля конектів — не витрата періоду: кожна пропозиція вже рахує ціну своїх конектів, інакше гроші пішли б двічі
+    else if (m.category !== 'connects') spend[m.category ?? 'other'] += to(m.amount, m.currency)
   }
   spend.total = spend.connects + spend.ads + spend.subscription + spend.other
   const net = gross - fees
@@ -300,20 +339,27 @@ export function totals(
   const priced = hiredDeals.filter((d) => d.amount)
   const avgCheck = priced.length ? priced.reduce((a, d) => a + to(d.amount!, d.currency), 0) / priced.length : null
 
-  // Ставка за годину: чистий дохід по замовленнях, завершених у період, поділений на їхні години
+  // Ставка за годину: чистий дохід по оплачених замовленнях, завершених у період, поділений на їхні години.
+  // Неоплачене замовлення додає години, але не ставку: інакше вона просідає, поки клієнт не заплатить.
   let minutes = 0
+  let paidMinutes = 0
   let earned = 0
   for (const d of ds) {
     if (!inRange(d.doneAt, r)) continue
     const min = opts.minutesByDeal?.get(d.id) ?? 0
     if (!min) continue
     minutes += min
-    for (const m of money) if (!m.deleted && m.kind === 'income' && m.dealId === d.id) earned += to(m.amount - (m.fee || 0), m.currency)
+    let dealEarned = 0
+    for (const m of money) if (!m.deleted && m.kind === 'income' && m.dealId === d.id) dealEarned += to(m.amount - (m.fee || 0), m.currency)
+    if (!dealEarned) continue
+    paidMinutes += min
+    earned += dealEarned
   }
 
   return {
     proposals: sent.length,
     connects,
+    viewed: sent.filter((d) => d.viewedAt || STAGE[d.status] >= 1 || d.repliedAt).length,
     // «Не вийшло» після розмови — відповідь усе одно була
     replied: sent.filter((d) => STAGE[d.status] >= 1 || d.repliedAt).length,
     hiredFromProposals: sent.filter((d) => STAGE[d.status] >= 2).length,
@@ -328,8 +374,72 @@ export function totals(
     avgCheck,
     costPerClient: hiredDeals.length ? spend.total / hiredDeals.length : null,
     hours: minutes / 60,
-    hourly: minutes && earned ? earned / (minutes / 60) : null,
+    hourly: paidMinutes && earned ? earned / (paidMinutes / 60) : null,
   }
+}
+
+/* ───────── Заявки для AI: текст і чим закінчилось ───────── */
+
+export type Outcome = 'hired' | 'talking' | 'talkedNoHire' | 'viewedSilent' | 'silent' | 'viewedWaiting' | 'waiting'
+export const OUTCOME_LABEL: Record<Outcome, string> = {
+  hired: 'Найняли',
+  talking: 'Відповів, ще розмовляємо',
+  talkedNoHire: 'Відповів, але не найняв',
+  viewedSilent: 'Прочитав і не відповів',
+  silent: 'Без відповіді',
+  viewedWaiting: 'Прочитав, ще чекаю',
+  waiting: 'Ще чекаю відповіді',
+}
+
+/** Чим закінчилась заявка — з урахуванням того, що тиша довше за ignoreDays — це вже «без відповіді» */
+export function outcome(d: Pick<Deal, 'status' | 'sentAt' | 'repliedAt' | 'viewedAt'>, now: number, ignoreDays: number): Outcome {
+  const st = effectiveStatus(d, now, ignoreDays)
+  if (STAGE[st] >= 2) return 'hired'
+  if (st === 'replied') return 'talking'
+  if (d.repliedAt) return 'talkedNoHire'
+  if (st === 'ignored') return d.viewedAt ? 'viewedSilent' : 'silent'
+  return d.viewedAt ? 'viewedWaiting' : 'waiting'
+}
+
+const AI_PROMPT = [
+  'Нижче — мої заявки на фриланс-проєкти: текст, який я надіслав клієнту, і чим це закінчилось.',
+  'Порівняй заявки, після яких мені відповіли або найняли, з тими, які прочитали й промовчали або на які не відповіли:',
+  'що спрацювало (перше речення, довжина, конкретика під проєкт, питання клієнту, приклади робіт, ціна й строки) і які помилки повторюються.',
+  'Дай 5 конкретних порад і перепиши одну найслабшу заявку краще. Заявки зі статусом «ще чекаю» не оцінюй — вони без результату.',
+].join(' ')
+
+/**
+ * Заявки з текстом — одним Markdown-текстом для чату з AI: інструкція, підсумок, далі кожна заявка з результатом.
+ * Нові зверху; без тексту — не потрапляють (нема що аналізувати).
+ */
+export function pitchExport(deals: Deal[], s: Pick<StatSettings, 'ignoreDays'>, now: number): { text: string; count: number } {
+  const list = deals.filter((d) => !d.deleted && d.pitch?.trim()).sort((a, b) => b.sentAt - a.sentAt)
+  if (!list.length) return { text: '', count: 0 }
+  const day = new Intl.DateTimeFormat('uk-UA', { day: 'numeric', month: 'long', year: 'numeric' })
+  const outs = list.map((d) => outcome(d, now, s.ignoreDays))
+  const n = (...keys: Outcome[]) => outs.filter((o) => keys.includes(o)).length
+  const m10 = list.length % 10
+  const m100 = list.length % 100
+  const word = m10 === 1 && m100 !== 11 ? 'заявка' : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? 'заявки' : 'заявок'
+  const summary = [
+    `${list.length} ${word}`,
+    `найняли ${n('hired')}`,
+    `відповіли ${n('talking', 'talkedNoHire')}`,
+    `прочитали без відповіді ${n('viewedSilent')}`,
+    `без відповіді ${n('silent')}`,
+    `ще чекаю ${n('viewedWaiting', 'waiting')}`,
+  ].join(' · ')
+  const blocks = list.map((d, i) => {
+    const o = outs[i]
+    const result = o === 'hired' && d.amount ? `${OUTCOME_LABEL[o]} (${fmtMoney(d.amount, d.currency)})` : OUTCOME_LABEL[o]
+    const meta = [platformLabel(d.platform), d.client && `клієнт: ${d.client}`, d.jobType && `тип роботи: ${d.jobType}`].filter(Boolean).join(' · ')
+    const sent = [`Подано: ${day.format(new Date(d.sentAt))}`, d.platform === 'upwork' && d.connects ? `конектів: ${d.connects}` : '', d.inbound ? 'клієнт написав першим' : '']
+      .filter(Boolean)
+      .join(' · ')
+    const quote = d.pitch!.trim().split(/\r?\n/).map((l) => `> ${l}`.trimEnd()).join('\n')
+    return [`## ${i + 1}. ${d.title}`, `- Результат: ${result}`, `- ${meta}`, `- ${sent}`, '', 'Текст заявки:', '', quote].join('\n')
+  })
+  return { text: ['# Мої заявки на фриланс-проєкти', '', AI_PROMPT, '', `Разом: ${summary}`, '', ...blocks.flatMap((b) => ['---', '', b, ''])].join('\n').trimEnd() + '\n', count: list.length }
 }
 
 /* ───────── Темп: чи не «присів» я з пропозиціями ───────── */

@@ -328,22 +328,25 @@ export function Card({ tone = 'tile', className, children, style }: { tone?: Car
   )
 }
 
-/** Заголовок списку 22px/800 з тихою цифрою */
+/** Заголовок списку 22px/800 з тихою цифрою; icon — гола іконка стану групи (docs/design-markers.md) */
 export function ListTitle({
   children,
   count,
   collapsible,
   open = true,
   onToggle,
+  icon,
 }: {
   children: ReactNode
   count?: ReactNode
   collapsible?: boolean
   open?: boolean
   onToggle?: () => void
+  icon?: IconName
 }) {
   const inner = (
     <>
+      {icon && <Icon name={icon} size={20} className="shrink-0 text-grey" />}
       {children}
       {count !== undefined && <span className="text-[15px] font-bold text-muted tabular-nums">{count}</span>}
       {collapsible && <Icon name="chevronDown" size={18} className={cn('text-muted transition-transform duration-200', !open && '-rotate-90')} />}
@@ -369,6 +372,7 @@ export function ListSection({
   collapsible,
   defaultOpen = true,
   first,
+  icon,
   children,
 }: {
   title: string
@@ -377,12 +381,13 @@ export function ListSection({
   defaultOpen?: boolean
   /** Перша група на сторінці — без верхнього відступу */
   first?: boolean
+  icon?: IconName
   children: ReactNode
 }) {
   const [open, setOpen] = useState(defaultOpen)
   return (
     <section className={cn('flex flex-col gap-2', first && '[&>h2]:mt-0')}>
-      <ListTitle count={count} collapsible={collapsible} open={open} onToggle={() => setOpen((o) => !o)}>
+      <ListTitle icon={icon} count={count} collapsible={collapsible} open={open} onToggle={() => setOpen((o) => !o)}>
         {title}
       </ListTitle>
       {(!collapsible || open) && children}
@@ -852,6 +857,71 @@ export function MiniWeek({ days }: { days: { label: string; count: number; today
       ))}
     </div>
   )
+}
+
+/* ───────────── Маркери груп і статистики (docs/design-markers.md) ───────────── */
+/** Колір маркера — лише зі змістом: обсяг роботи, ріст, витрати, повторне */
+export type MarkerTone = 'violet' | 'growth' | 'behind' | 'soft'
+const markBg: Record<MarkerTone, string> = { violet: 'bg-violet', growth: 'bg-growth', behind: 'bg-behind', soft: 'bg-soft' }
+
+/** Назва групи з голою іконкою: групу впізнаєш оком, не читаючи */
+export function GroupTitle({ icon, children, className }: { icon: IconName; children: ReactNode; className?: string }) {
+  return (
+    <h3 className={cn('flex items-center gap-2 text-[13px] font-extrabold text-grey', className)}>
+      <Icon name={icon} size={15} className="shrink-0" />
+      <span className="min-w-0 truncate">{children}</span>
+    </h3>
+  )
+}
+
+/** Частка від цілого: тонка капсула на треку steel */
+export function MeterBar({ value, tone = 'violet', label }: { value: number; tone?: MarkerTone; label?: string }) {
+  const v = Math.max(0, Math.min(1, value || 0))
+  return (
+    <span role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : true} className="relative block h-1.5 w-full overflow-hidden rounded-full bg-steel">
+      {v > 0 && <span className={cn('absolute inset-y-0 left-0 min-w-1.5 rounded-full transition-[width] duration-700 ease-pulse', markBg[tone])} style={{ width: `${v * 100}%` }} />}
+    </span>
+  )
+}
+
+/** Склад цілого: одна капсула, поділена на частини (проміжок 2px); opacity — відтінок тієї ж ролі */
+export interface SplitPart {
+  value: number
+  tone: MarkerTone
+  opacity?: number
+  label: string
+}
+export function SplitBar({ parts }: { parts: SplitPart[] }) {
+  const shown = parts.filter((p) => p.value > 0)
+  const total = shown.reduce((a, p) => a + p.value, 0)
+  if (!total) return null
+  return (
+    <span role="img" aria-label={shown.map((p) => `${p.label} ${Math.round((p.value / total) * 100)}%`).join(', ')} className="flex h-1.5 w-full gap-0.5">
+      {shown.map((p) => (
+        <span key={p.label} title={p.label} className={cn('min-w-1.5 rounded-full', markBg[p.tone])} style={{ flexGrow: p.value, flexBasis: 0, opacity: p.opacity }} />
+      ))}
+    </span>
+  )
+}
+
+/**
+ * Етап у воронці на початку рядка: стовпчики як у MiniWeek, заповнені до поточного кроку.
+ * Колір — зі змістом етапу (обсяг роботи — violet, найм і гроші — growth); тьмяне — справа, що вже не рухається.
+ */
+export function StagePips({ steps, filled, tone, dim, label }: { steps: number; filled: number; tone: MarkerTone; dim?: boolean; label: string }) {
+  return (
+    // На телефоні дії рядка видно завжди — стовпчики вужчі, щоб назва не стискалась (поріг мобільного вигляду — 760px)
+    <span role="img" aria-label={label} data-tip={label} className={cn('flex h-6 items-center gap-1 px-1 max-[759px]:gap-0.5 max-[759px]:px-0', dim && 'opacity-45')}>
+      {Array.from({ length: steps }, (_, i) => (
+        <span key={i} className={cn('h-5 w-1.5 rounded-full max-[759px]:h-4 max-[759px]:w-1', i < filled ? markBg[tone] : 'bg-steel')} />
+      ))}
+    </span>
+  )
+}
+
+/** Крапка частини зі SplitBar — щоб рядок і смужку зв'язувало око */
+export function Dot({ tone, opacity }: { tone: MarkerTone; opacity?: number }) {
+  return <span aria-hidden className={cn('inline-block size-2 shrink-0 rounded-full', markBg[tone])} style={{ opacity }} />
 }
 
 /* ───────────── Синхронізація й оновлення ───────────── */
