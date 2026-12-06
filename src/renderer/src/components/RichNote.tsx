@@ -160,9 +160,10 @@ export const RichNote = forwardRef<RichNoteHandle, {
     }
     // Відео з диска лежать лише на цьому пристрої: якщо файлу немає — кажемо про це замість кнопки ▶
     for (const v of Array.from(e.querySelectorAll<HTMLElement>('.note-video[data-local]:not(.is-missing)'))) {
-      const url = await videoUrl(v.dataset.local!)
+      // Лише чи є запис: сам Blob (до 500 МБ) підвантажуємо, коли вмикають відтворення
+      const has = !!(await db.videos.get(v.dataset.local!))
       const frame = v.querySelector('.note-video-frame')
-      if (url || !frame || !v.isConnected) continue
+      if (has || !frame || !v.isConnected) continue
       v.classList.add('is-missing')
       if (!frame.querySelector('.note-video-missing')) {
         const note = document.createElement('span')
@@ -177,13 +178,15 @@ export const RichNote = forwardRef<RichNoteHandle, {
   const syncCaptions = useCallback(() => {
     editor.current?.querySelectorAll<HTMLElement>('.note-caption').forEach((c) => (c.contentEditable = readOnly ? 'false' : 'true'))
   }, [readOnly])
-  useEffect(syncCaptions, [syncCaptions])
+  useEffect(() => {
+    syncCaptions()
+    if (!readOnly && editor.current) ensureTrailingLine(editor.current)
+  }, [readOnly, syncCaptions])
 
   const emit = useCallback(() => {
     const e = editor.current
     if (!e) return
     if (!e.firstChild || e.innerHTML === '<br>') e.innerHTML = '<div><br></div>'
-    // Під медіа в кінці нотатки завжди є рядок; поки блок виділено після Backspace — не повертаємо його (К20)
     if (!readOnly && !e.querySelector('[data-block="media"].is-selected')) ensureTrailingLine(e)
     normalizeLevels(e)
     // Фокус і blur без змін не зберігаємо — інакше нотатка «оновлюється» і стрибає вгору списку
@@ -207,7 +210,7 @@ export const RichNote = forwardRef<RichNoteHandle, {
     setEmpty(isEmpty(e))
     hydrate()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [html, hydrate, syncCaptions, readOnly])
+  }, [html, hydrate])
 
   // Файли нотатки змінилися (додали, приїхали з іншого ПК) — показуємо зображення
   useEffect(() => {
@@ -237,22 +240,24 @@ export const RichNote = forwardRef<RichNoteHandle, {
     return () => document.removeEventListener('selectionchange', onSel)
   }, [readOnly])
 
-  /** Файли → блоки медіа (фото й відео); відхилені — одним сповіщенням із причиною */
+  /** Файли → блоки медіа (фото й відео) у порядку вибору; відхилені й збої — одним сповіщенням із причиною */
   const makeBoxes = async (files: File[]) => {
-    const photos = files.filter((f) => f.type.startsWith('image/'))
-    const videos = files.filter((f) => f.type.startsWith('video/'))
     const boxes: HTMLElement[] = []
     const why = new Set<string>()
-    if (files.length > photos.length + videos.length) why.add('Підтримуються фото й відео')
-    if (photos.length) {
-      const ids = await addImages(imageOwner!, photos)
-      ids.forEach((id) => boxes.push(makeImage(id)))
-      if (ids.length < photos.length) why.add('Фото: підтримуються PNG, JPG, WebP, GIF')
-    }
-    if (videos.length) {
-      const { ids, rejected } = await addVideos(imageOwner!, videos)
-      ids.forEach((id) => boxes.push(makeLocalVideo(id)))
-      rejected.forEach((r) => why.add(r))
+    for (const file of files) {
+      try {
+        if (file.type.startsWith('image/')) {
+          const [id] = await addImages(imageOwner!, [file])
+          if (id) boxes.push(makeImage(id))
+          else why.add('Фото: підтримуються PNG, JPG, WebP, GIF')
+        } else if (file.type.startsWith('video/')) {
+          const { ids, rejected } = await addVideos(imageOwner!, [file])
+          ids.forEach((id) => boxes.push(makeLocalVideo(id)))
+          rejected.forEach((r) => why.add(r))
+        } else why.add('Підтримуються фото й відео')
+      } catch (err) {
+        why.add(err instanceof Error && err.name === 'QuotaExceededError' ? 'Не вистачає місця на пристрої' : 'Файл не вдалося зберегти')
+      }
     }
     if (why.size) toast({ kind: 'error', title: boxes.length ? 'Не все вдалося додати' : 'Не вдалося додати', text: Array.from(why).join('. ') })
     return boxes
@@ -388,7 +393,6 @@ export const RichNote = forwardRef<RichNoteHandle, {
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
   })
-  // Підсвітки живуть у глобальному реєстрі — прибираємо, коли нотатку закрили
   useEffect(() => () => ['kast-multi', 'kast-find', 'kast-find-now'].forEach((name) => highlight(name, [])), [])
 
   /** Пензлик: застосувати збережений формат до щойно виділеного (і до шматків, доданих з Ctrl) */
@@ -554,6 +558,15 @@ export const RichNote = forwardRef<RichNoteHandle, {
     return !r.toString() && !r.cloneContents().querySelector('.note-chip, .note-img')
   }
 
+  /** Зняти виділення, а курсор із кореня редактора (де його лишив Backspace) повернути в рядок під блоком */
+  const releaseBlock = (block: HTMLElement) => {
+    const sel = getSelection()
+    const lost = !sel?.rangeCount || sel.anchorNode === el()
+    block.classList.remove('is-selected')
+    if (lost) caretTo(lineAfter(el(), block), false)
+    emit()
+  }
+
   /** Enter, Backspace/Delete, стрілки, Esc і друк, коли блок виділено (К20) */
   const mediaKey = (e: React.KeyboardEvent, block: HTMLElement) => {
     const plain = !e.ctrlKey && !e.metaKey && !e.altKey
@@ -563,11 +576,32 @@ export const RichNote = forwardRef<RichNoteHandle, {
       deselect()
       return true
     }
-    if (!plain) return false
+    // Alt+↑/↓ — перемістити блок (ручка .note-media-drag у блоці схована)
+    if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      e.preventDefault()
+      const box = block.querySelector<HTMLElement>('.note-img')
+      if (box) moveAdjacent(box, e.key === 'ArrowUp' ? -1 : 1)
+      return true
+    }
+    // Самі модифікатори й копіювання виділення не чіпають; будь-яка інша необроблена клавіша знімає його
+    const keep = ['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(e.key) || ((e.ctrlKey || e.metaKey) && e.code === 'KeyC')
+    if (!plain) {
+      if (!keep) releaseBlock(block)
+      return false
+    }
     if (e.key === 'Enter') {
       e.preventDefault()
       block.classList.remove('is-selected')
-      caretTo(lineAfter(el(), block), false)
+      // Новий порожній рядок одразу під блоком (К20), навіть якщо там уже є текст
+      const next = block.nextElementSibling
+      let line: HTMLElement
+      if (isLine(next) && !hasContent(next)) line = next
+      else {
+        line = document.createElement('div')
+        line.appendChild(document.createElement('br'))
+        block.after(line)
+      }
+      caretTo(line, false)
       emit()
       return true
     }
@@ -579,7 +613,9 @@ export const RichNote = forwardRef<RichNoteHandle, {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
       e.preventDefault()
       const down = e.key === 'ArrowDown' || e.key === 'ArrowRight'
-      const near = down ? block.nextElementSibling : block.previousElementSibling
+      // Заготовки й роздільники проходимо повз: до найближчого рядка тексту чи іншого медіа
+      let near = down ? block.nextElementSibling : block.previousElementSibling
+      while (near && !isLine(near) && !isMediaBlock(near)) near = down ? near.nextElementSibling : near.previousElementSibling
       if (isMediaBlock(near)) selectBlock(near)
       else if (isLine(near)) {
         block.classList.remove('is-selected')
@@ -600,6 +636,7 @@ export const RichNote = forwardRef<RichNoteHandle, {
       document.execCommand('insertText', false, e.key)
       return true
     }
+    if (!keep) releaseBlock(block)
     return false
   }
 
@@ -637,7 +674,7 @@ export const RichNote = forwardRef<RichNoteHandle, {
     if (readOnly) return
     const block = caption.closest<HTMLElement>('[data-block="media"]')
     if (!block) return
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
       e.preventDefault()
       const line = lineAfter(el(), block)
       el().focus()
@@ -762,7 +799,7 @@ export const RichNote = forwardRef<RichNoteHandle, {
     if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey && shiftLevel(selectedBlocks(), e.shiftKey ? -1 : 1)) return e.preventDefault()
     if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === ' ' && listKey(' ')) return e.preventDefault()
     if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Backspace' && listKey('Backspace')) return e.preventDefault()
-    if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && (e.key === 'Backspace' || e.key === 'Delete') && mediaEdgeKey(e.key)) return e.preventDefault()
+    if (!e.metaKey && !e.altKey && (e.key === 'Backspace' || e.key === 'Delete') && mediaEdgeKey(e.key)) return e.preventDefault()
     if (e.key === ' ' && linkifyBeforeCaret(true)) return e.preventDefault()
     if (e.key === 'Enter' && !e.ctrlKey && linkifyBeforeCaret(false) === 'block') return e.preventDefault()
     // Браузерні Ctrl+B/I/U вставляють <b>/<i>/<u>, які Kast не зберігає. Жирний — нашим стилем, решта вимкнена.
@@ -835,7 +872,6 @@ export const RichNote = forwardRef<RichNoteHandle, {
     const block = currentBlock()
     if (!block) return false
     const caret = sel.getRangeAt(0)
-    // Після focusStart чи виділення всього тексту курсор може стояти між блоками редактора.
     if (caret.startContainer === el()) {
       const atEnd = caret.startOffset === el().childNodes.length
       caret.selectNodeContents(block)
@@ -1087,16 +1123,17 @@ export const RichNote = forwardRef<RichNoteHandle, {
     if (origin.closest('[data-block="media-pending"]')) return
     e.preventDefault()
     if (readOnly) return
+    const files = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/') || f.type.startsWith('video/'))
+    if (files.length && imageOwner) {
+      // З підпису медіа лягає блоком під цим блоком
+      const sel = getSelection()
+      return void insertMedia(files, sel?.rangeCount ? sel.getRangeAt(0) : null)
+    }
     // У підписі — лише текст в один рядок
     if (origin.closest('.note-caption')) {
       const line = e.clipboardData.getData('text/plain').replace(/\s*\n\s*/g, ' ')
       if (line) document.execCommand('insertText', false, line)
       return
-    }
-    const files = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/') || f.type.startsWith('video/'))
-    if (files.length && imageOwner) {
-      const sel = getSelection()
-      return void insertMedia(files, sel?.rangeCount ? sel.getRangeAt(0) : null)
     }
     const text = e.clipboardData.getData('text/plain')
     if (URL_RE.test(text.trim())) {
@@ -1109,8 +1146,7 @@ export const RichNote = forwardRef<RichNoteHandle, {
       if (video && line && isLine(line) && !hasContent(line)) return linkToBlock(line, text.trim())
       const chip = makeLinkChip(text.trim())
       range.insertNode(chip)
-      // \u041f\u0456\u0441\u043b\u044f \u0447\u0438\u043f\u0430 \u2014 \u043f\u0440\u043e\u0431\u0456\u043b, \u0449\u043e\u0431 \u043f\u0438\u0441\u0430\u0442\u0438 \u0434\u0430\u043b\u0456; \u043f\u0456\u0441\u043b\u044f \u0432\u0456\u0434\u0435\u043e \u2014 \u043d\u0456: \u0442\u043e\u0434\u0456 \u043d\u0430\u0441\u0442\u0443\u043f\u043d\u0435 \u0432\u0456\u0434\u0435\u043e \u0441\u0442\u0430\u043d\u0435 \u043f\u043e\u0440\u0443\u0447, \u0440\u0456\u0432\u043d\u043e \u043f\u043e \u0432\u0435\u0440\u0445\u0443
-      const tail = document.createTextNode(video ? '' : '\u00a0')
+      const tail = document.createTextNode('\u00a0')
       chip.after(tail)
       const c = document.createRange()
       c.setStart(tail, tail.length)
@@ -1142,7 +1178,8 @@ export const RichNote = forwardRef<RichNoteHandle, {
       action: {
         label: 'Скасувати',
         onClick: () => {
-              if (!root.isConnected || root.getAttribute('aria-readonly') === 'true' || !root.contains(box) || !root.contains(original.startContainer)) return
+          // Повертаємо лише медіа: текст, дописаний після переміщення, не втрачається.
+          if (!root.isConnected || root.getAttribute('aria-readonly') === 'true' || !root.contains(box) || !root.contains(original.startContainer)) return
           if (moveMedia(root, box, original.cloneRange())) emit()
         },
       },
@@ -1294,7 +1331,8 @@ export const RichNote = forwardRef<RichNoteHandle, {
     if (vid) {
       e.preventDefault()
       const row = vid.closest<HTMLElement>('[data-block="media"]')
-      if (row && !readOnly) selectBlock(row)
+      // Клік, що вмикає відтворення, блок не виділяє: інакше друк і пробіл йшли б повз плеєр
+      if (row && !readOnly && vid.classList.contains('is-missing')) selectBlock(row)
       if (target.closest('.note-video-expand')) return expandVideo(vid)
       if (!vid.classList.contains('is-playing') && !vid.classList.contains('is-missing')) void playInline(vid)
       return
@@ -1308,7 +1346,6 @@ export const RichNote = forwardRef<RichNoteHandle, {
       else void openViewer(box)
       return
     }
-    // Посилання відкривається в браузері кліком по чипу
     const link = (e.target as HTMLElement).closest('.note-link') as HTMLElement | null
     if (link?.dataset.url) {
       e.preventDefault()
@@ -1477,14 +1514,20 @@ export const RichNote = forwardRef<RichNoteHandle, {
                     const before = snapshot()
                     const chip = makeLinkChip(imgBox!.dataset.url ?? '')
                     const row = imgBox!.closest<HTMLElement>('[data-block="media"]')
-                    // Блок відео стає рядком з посиланням
+                    // Блок відео стає рядком з посиланням; текст підпису переходить у рядок під ним
                     if (row) {
                       const line = document.createElement('div')
-                      line.append(chip, document.createTextNode(' '))
+                      line.append(chip, document.createTextNode('\u00a0'))
+                      const caption = row.querySelector('.note-caption')?.textContent?.trim()
                       row.replaceWith(line)
+                      if (caption) {
+                        const under = document.createElement('div')
+                        under.textContent = caption
+                        line.after(under)
+                      }
                     } else imgBox!.replaceWith(chip)
                     close()
-                    done('Відео стало посиланням', before, true)
+                    done('Відео стало посиланням', before)
                   },
                 } as MenuAction,
               ]),
