@@ -196,9 +196,10 @@ export function serialize(editor: HTMLElement) {
   copy.querySelectorAll('[data-block="media-pending"], .note-media-resize').forEach((n) => n.remove())
   copy.querySelectorAll<HTMLElement>('[data-block="media"]').forEach((block) => {
     block.removeAttribute('contenteditable')
-    block.classList.remove('is-selected')
-    if (!block.getAttribute('class')) block.removeAttribute('class')
+    // Класи блоку — лише стани редактора (виділено, підпис, ширина): не зберігаємо
+    block.removeAttribute('class')
     block.querySelectorAll<HTMLElement>('.note-img').forEach((m) => {
+      m.className = m.classList.contains('note-video') ? 'note-img note-video' : 'note-img'
       m.removeAttribute('contenteditable')
       m.removeAttribute('style')
       m.innerHTML = ''

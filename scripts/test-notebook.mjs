@@ -234,6 +234,17 @@ test('К6: фото, відео за посиланням і відео з ди�
   assert.equal(blocks[0].querySelector('.note-img').style.width, '60%')
 })
 
+test('К6: тимчасові стани редактора (виділено, підпис, файлу немає, грає) не потрапляють у збережене', () => {
+  const e = editor('')
+  const block = M.makeMediaBlock(R.makeLocalVideo(ID2), { caption: 'x' })
+  block.classList.add('is-selected', 'is-captioning', 'is-resizing')
+  block.querySelector('.note-img').classList.add('is-missing', 'is-playing', 'is-moving')
+  e.append(block)
+  const saved = R.serialize(e)
+  assert.doesNotMatch(saved, /is-(selected|captioning|resizing|missing|playing|moving)/)
+  assert.match(saved, /class="note-img note-video"/)
+})
+
 test('К7: sanitize відкидає зламані медіа й чужі атрибути, ширину обрізає', () => {
   const out = (html) => parse(R.sanitize(html))
   assert.equal(out(`<div data-block="media"><span class="note-img" data-file="nope"></span></div>`).querySelector('[data-block="media"]'), null)
