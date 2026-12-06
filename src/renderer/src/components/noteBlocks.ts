@@ -4,7 +4,7 @@
  */
 import type { IconName } from '@/design-system'
 
-export type BlockKind = 'text' | 'h1' | 'h2' | 'h3' | 'ul' | 'ol' | 'todo' | 'quote' | 'callout' | 'divider' | 'image' | 'task'
+export type BlockKind = 'text' | 'h1' | 'h2' | 'h3' | 'ul' | 'ol' | 'todo' | 'quote' | 'callout' | 'divider' | 'image' | 'video' | 'task'
 
 export interface BlockItem {
   kind: BlockKind
@@ -28,12 +28,13 @@ export const BLOCK_ITEMS: BlockItem[] = [
   { kind: 'callout', label: 'Виноска', icon: 'lightbulb', keys: 'виноска підказка важливо callout note' },
   { kind: 'divider', label: 'Роздільник', icon: 'minus', hint: '---', keys: 'роздільник лінія divider line hr' },
   { kind: 'image', label: 'Фото', icon: 'image', keys: 'фото зображення картинка скріншот image photo picture' },
+  { kind: 'video', label: 'Відео', icon: 'play', keys: 'відео video mp4 youtube кліп' },
   { kind: 'task', label: 'Задача у Вхідні', icon: 'arrowUpRight', hint: 'Ctrl+Enter', keys: 'задача вхідні task inbox todo' },
 ]
 
 export function matchBlocks(query: string, withImage: boolean) {
   const q = query.trim().toLowerCase()
-  return BLOCK_ITEMS.filter((b) => (withImage || b.kind !== 'image') && (!q || b.label.toLowerCase().includes(q) || b.keys.includes(q)))
+  return BLOCK_ITEMS.filter((b) => (withImage || (b.kind !== 'image' && b.kind !== 'video')) && (!q || b.label.toLowerCase().includes(q) || b.keys.includes(q)))
 }
 
 /** Тип рядка: як його бачить меню (зручно для «Перетворити на» й Enter/Backspace) */
@@ -69,7 +70,7 @@ export function setBlock(block: HTMLElement, kind: BlockKind): HTMLElement {
   }
   clearKind(block)
   if (kind === 'ul' || kind === 'ol') block.dataset.list = kind
-  else if (kind !== 'text' && kind !== 'image' && kind !== 'task') block.dataset.block = kind
+  else if (kind !== 'text' && kind !== 'image' && kind !== 'video' && kind !== 'task') block.dataset.block = kind
   keepLine(block)
   return block
 }
