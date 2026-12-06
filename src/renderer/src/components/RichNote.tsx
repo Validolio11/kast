@@ -1,10 +1,24 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 import { liveQuery } from 'dexie'
-import { cn, ContextMenu, Icon, useToast, type IconName, type MenuAction } from '@/design-system'
+import { cn, ContextMenu, Icon, useToast, type MenuAction } from '@/design-system'
 import { SENT_MARK, TASK_LINE } from '@/data/notes'
 import { db, type FileRec } from '@/data/db'
 import { addImages, downloadImage } from '@/data/files'
+import { addVideos, videoUrl } from '@/data/videos'
 import { VideoViewer, Viewer } from './Attachments'
+import {
+  backspaceIntoMedia,
+  ensureTrailingLine,
+  fillPending,
+  insertMedia as placeMedia,
+  isMediaBlock,
+  lineAfter,
+  makePending,
+  mediaBefore,
+  setMediaWidth,
+  toMediaBlock,
+  videoLinkTarget,
+} from './mediaBlocks'
 import { adjacentMediaPoint, MEDIA_DRAG_TYPE, mediaDropPoint, moveMedia, type MediaDropPoint } from './mediaMove'
 import './noteMedia.css'
 import './noteLists.css'
@@ -30,6 +44,7 @@ import {
   makeLinkChip,
   inBrowser,
   inOwnWindow,
+  makeLocalVideo,
   makeVideo,
   levelOf,
   maxLevel,
@@ -46,8 +61,6 @@ import {
   videoCover,
   WEIGHTS,
   type Align,
-  type ImgSize,
-  type ImgWrap,
   type StyleProp,
   type Styles,
 } from './richText'
@@ -145,12 +158,33 @@ export const RichNote = forwardRef<RichNoteHandle, {
       const file = await db.files.get(id)
       if (file && !file.deleted) img.src = file.data
     }
+    // Відео з диска лежать лише на цьому пристрої: якщо файлу немає — кажемо про це замість кнопки ▶
+    for (const v of Array.from(e.querySelectorAll<HTMLElement>('.note-video[data-local]:not(.is-missing)'))) {
+      const url = await videoUrl(v.dataset.local!)
+      const frame = v.querySelector('.note-video-frame')
+      if (url || !frame || !v.isConnected) continue
+      v.classList.add('is-missing')
+      if (!frame.querySelector('.note-video-missing')) {
+        const note = document.createElement('span')
+        note.className = 'note-video-missing'
+        note.textContent = 'Відео на іншому пристрої'
+        frame.appendChild(note)
+      }
+    }
   }, [])
+
+  /** Підписи редагуються лише в незаблокованій нотатці */
+  const syncCaptions = useCallback(() => {
+    editor.current?.querySelectorAll<HTMLElement>('.note-caption').forEach((c) => (c.contentEditable = readOnly ? 'false' : 'true'))
+  }, [readOnly])
+  useEffect(syncCaptions, [syncCaptions])
 
   const emit = useCallback(() => {
     const e = editor.current
     if (!e) return
     if (!e.firstChild || e.innerHTML === '<br>') e.innerHTML = '<div><br></div>'
+    // Під медіа в кінці нотатки завжди є рядок; поки блок виділено після Backspace — не повертаємо його (К20)
+    if (!readOnly && !e.querySelector('[data-block="media"].is-selected')) ensureTrailingLine(e)
     normalizeLevels(e)
     // Фокус і blur без змін не зберігаємо — інакше нотатка «оновлюється» і стрибає вгору списку
     const out = serialize(e)
@@ -159,7 +193,7 @@ export const RichNote = forwardRef<RichNoteHandle, {
     lastHtml.current = out
     onChange(out, plainText(e))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onChange])
+  }, [onChange, readOnly])
 
   // Зовнішні зміни (синхронізація, швидкий запис) підхоплюємо, якщо ви зараз не друкуєте
   useLayoutEffect(() => {
@@ -167,11 +201,13 @@ export const RichNote = forwardRef<RichNoteHandle, {
     if (!e || html === lastHtml.current) return
     if (lastHtml.current !== null && document.activeElement === e) return
     e.innerHTML = sanitize(html)
+    if (!readOnly) ensureTrailingLine(e)
+    syncCaptions()
     lastHtml.current = serialize(e)
     setEmpty(isEmpty(e))
     hydrate()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [html, hydrate])
+  }, [html, hydrate, syncCaptions, readOnly])
 
   // Файли нотатки змінилися (додали, приїхали з іншого ПК) — показуємо зображення
   useEffect(() => {
@@ -185,45 +221,77 @@ export const RichNote = forwardRef<RichNoteHandle, {
     const onSel = () => {
       const sel = getSelection()
       if (sel?.rangeCount && editor.current?.contains(sel.getRangeAt(0).startContainer)) lastRange.current = sel.getRangeAt(0).cloneRange()
+      // Курсор не живе в самому блоці медіа (поза підписом): переносимо його в рядок під ним
+      const root = editor.current
+      if (!root || readOnly || !sel?.isCollapsed || !sel.rangeCount) return
+      const at = sel.anchorNode instanceof Element ? sel.anchorNode : sel.anchorNode?.parentElement
+      const block = at?.closest<HTMLElement>('[data-block="media"]')
+      if (!block || !root.contains(block) || at!.closest('.note-caption')) return
+      const r = document.createRange()
+      r.setStart(lineAfter(root, block), 0)
+      r.collapse(true)
+      sel.removeAllRanges()
+      sel.addRange(r)
     }
     document.addEventListener('selectionchange', onSel)
     return () => document.removeEventListener('selectionchange', onSel)
-  }, [])
+  }, [readOnly])
 
-  /** Фото — у текст, туди, де курсор: одне — половина ширини з обтіканням, кілька — по три в рядок */
-  const insertImages = async (files: File[], at?: Range | null) => {
-    if (!imageOwner || readOnly) return
-    const ids = await addImages(imageOwner, files)
-    if (!editor.current?.isConnected) return
-    if (!ids.length) return toast({ kind: 'error', title: 'Не вдалося додати фото', text: 'Підтримуються PNG, JPG, WebP, GIF' })
-    let range = at ?? lastRange.current
-    if (!range || !el().contains(range.startContainer)) {
-      range = document.createRange()
-      range.selectNodeContents(el().lastElementChild ?? el())
-      range.collapse(false)
+  /** Файли → блоки медіа (фото й відео); відхилені — одним сповіщенням із причиною */
+  const makeBoxes = async (files: File[]) => {
+    const photos = files.filter((f) => f.type.startsWith('image/'))
+    const videos = files.filter((f) => f.type.startsWith('video/'))
+    const boxes: HTMLElement[] = []
+    const why = new Set<string>()
+    if (files.length > photos.length + videos.length) why.add('Підтримуються фото й відео')
+    if (photos.length) {
+      const ids = await addImages(imageOwner!, photos)
+      ids.forEach((id) => boxes.push(makeImage(id)))
+      if (ids.length < photos.length) why.add('Фото: підтримуються PNG, JPG, WebP, GIF')
     }
-    const many = ids.length > 1
-    let last: Node | null = null
-    for (const id of ids) {
-      const box = makeImage(id, many ? 's' : 'm', many ? 'inline' : 'left')
-      range.insertNode(box)
-      range.setStartAfter(box)
-      range.collapse(true)
-      last = box
+    if (videos.length) {
+      const { ids, rejected } = await addVideos(imageOwner!, videos)
+      ids.forEach((id) => boxes.push(makeLocalVideo(id)))
+      rejected.forEach((r) => why.add(r))
     }
-    if (last) {
-      const r = document.createRange()
-      r.setStartAfter(last)
-      r.collapse(true)
-      el().focus()
-      select(r)
-    }
+    if (why.size) toast({ kind: 'error', title: boxes.length ? 'Не все вдалося додати' : 'Не вдалося додати', text: Array.from(why).join('. ') })
+    return boxes
+  }
+  /** Після вставки: курсор під медіа, підставити зображення, зберегти */
+  const afterInsert = async (range: Range) => {
+    el().focus()
+    select(range)
+    syncCaptions()
     await hydrate()
     emit()
   }
 
+  /** Фото й відео — окремими блоками туди, де курсор (або в кінець): під ними можна писати */
+  const insertMedia = async (files: File[], at?: Range | null) => {
+    if (!imageOwner || readOnly) return
+    const boxes = await makeBoxes(files)
+    if (!editor.current?.isConnected || !boxes.length) return
+    let range = at ?? lastRange.current
+    if (!range || !el().contains(range.startContainer)) {
+      range = document.createRange()
+      range.selectNodeContents(el())
+      range.collapse(false)
+    }
+    await afterInsert(placeMedia(el(), range, boxes))
+  }
+
   /** Відео грає прямо в тексті; кнопка в куті розгортає великий плеєр */
-  const playInline = (box: HTMLElement) => {
+  const playInline = async (box: HTMLElement) => {
+    // Відео з диска: звичайний плеєр без «Розгорнути» (розгорнутий плеєр приймає лише посилання)
+    if (box.dataset.local) {
+      const frame = box.querySelector('.note-video-frame')
+      if (!frame || box.classList.contains('is-missing')) return
+      const src = await videoUrl(box.dataset.local)
+      if (!src) return void hydrate()
+      frame.innerHTML = `<video src="${src}" controls autoplay playsinline></video>`
+      box.classList.add('is-playing')
+      return
+    }
     const info = parseVideo(box.dataset.url ?? '')
     const frame = box.querySelector('.note-video-frame')
     if (!info || !frame) return
@@ -238,6 +306,7 @@ export const RichNote = forwardRef<RichNoteHandle, {
   }
   /** Великий плеєр поверх усього; вбудований у тексті зупиняємо, щоб не грали двоє */
   const expandVideo = (box: HTMLElement) => {
+    if (box.dataset.local) return
     box.classList.remove('is-playing')
     videoCover(box)
     const info = parseVideo(box.dataset.url ?? '')
@@ -390,9 +459,8 @@ export const RichNote = forwardRef<RichNoteHandle, {
   }
 
   useImperativeHandle(ref, () => ({
-    insertImages: (files) => insertImages(files),
-    // Заглушка інтерфейсу до З3: поки що лише фото
-    insertMedia: (files) => insertImages(files),
+    insertImages: (files) => void insertMedia(files),
+    insertMedia: (files) => void insertMedia(files),
     appendHtml: (html) => {
       const e = editor.current
       if (!e) return
@@ -411,21 +479,37 @@ export const RichNote = forwardRef<RichNoteHandle, {
     },
   }))
 
-  /** Набране посилання стає чипом, щойно після нього ставлять пробіл чи Enter */
-  const linkifyBeforeCaret = (addSpace: boolean) => {
+  /** Блок відео з посилання, яке саме в рядку: рядок стає блоком, курсор — під ним */
+  const linkToBlock = (line: HTMLElement, url: string) => {
+    const r = document.createRange()
+    r.selectNodeContents(line)
+    r.collapse(false)
+    select(placeMedia(el(), r, [makeVideo(url)]))
+    emit()
+  }
+
+  /** Набране посилання стає чипом (чи блоком відео, якщо воно саме в рядку), щойно після нього ставлять пробіл чи Enter */
+  const linkifyBeforeCaret = (addSpace: boolean): boolean | 'block' => {
     const sel = getSelection()
     if (!sel?.isCollapsed || sel.anchorNode?.nodeType !== Node.TEXT_NODE || !el().contains(sel.anchorNode)) return false
     const node = sel.anchorNode as Text
+    if (node.parentElement?.closest('.note-caption, [data-block="media-pending"]')) return false
     const before = node.data.slice(0, sel.anchorOffset)
     const m = before.match(/(https?:\/\/[^\s<>"]+)$/i)
     if (!m) return false
+    const line = blockOf(el(), node)
+    const asBlock = !!line && !!parseVideo(m[1]) && videoLinkTarget(line, m[1]) === 'block'
     const r = document.createRange()
     r.setStart(node, sel.anchorOffset - m[1].length)
     r.setEnd(node, sel.anchorOffset)
     r.deleteContents()
-    const chip = parseVideo(m[1]) ? makeVideo(m[1]) : makeLinkChip(m[1])
+    if (asBlock) {
+      linkToBlock(line!, m[1])
+      return 'block'
+    }
+    const chip = makeLinkChip(m[1])
     r.insertNode(chip)
-    const tail = document.createTextNode(addSpace ? '\u00a0' : '')
+    const tail = document.createTextNode(addSpace ? ' ' : '')
     chip.after(tail)
     const c = document.createRange()
     c.setStart(tail, tail.length)
@@ -435,7 +519,197 @@ export const RichNote = forwardRef<RichNoteHandle, {
     return true
   }
 
+  /* ───────── Блоки медіа: виділення, клавіші, підпис, заготовки ───────── */
+
+  /** Рядок, у якому можна набирати текст (не медіа, не заготовка, не роздільник) */
+  const isLine = (n: Element | null | undefined): n is HTMLElement =>
+    !!n && n.tagName === 'DIV' && !['media', 'media-pending', 'divider'].includes((n as HTMLElement).dataset.block ?? '')
+  const selectedMedia = () => editor.current?.querySelector<HTMLElement>('[data-block="media"].is-selected') ?? null
+  /** Зняти виділення з блоку; рядок під медіа в кінці нотатки, який прибрали Backspace-ом, повертається */
+  const deselect = () => {
+    const had = selectedMedia()
+    if (!had) return
+    editor.current?.querySelectorAll('.is-selected').forEach((b) => b.classList.remove('is-selected'))
+    emit()
+  }
+  /** Виділити блок (кільце); курсор — у рядок під ним, а якщо його немає — ніде, щоб він не повернувся сам */
+  const selectBlock = (block: HTMLElement) => {
+    el().querySelectorAll('.is-selected').forEach((b) => b !== block && b.classList.remove('is-selected'))
+    block.classList.add('is-selected')
+    el().focus({ preventScroll: true })
+    const next = block.nextElementSibling
+    if (isLine(next)) caretTo(next, false)
+    else {
+      const r = document.createRange()
+      r.setStart(el(), Array.from(el().children).indexOf(block) + 1)
+      r.collapse(true)
+      select(r)
+    }
+  }
+  const lineStartRange = (line: HTMLElement, caret: Range, tail: boolean) => {
+    const r = document.createRange()
+    r.selectNodeContents(line)
+    if (tail) r.setStart(caret.startContainer, caret.startOffset)
+    else r.setEnd(caret.startContainer, caret.startOffset)
+    return !r.toString() && !r.cloneContents().querySelector('.note-chip, .note-img')
+  }
+
+  /** Enter, Backspace/Delete, стрілки, Esc і друк, коли блок виділено (К20) */
+  const mediaKey = (e: React.KeyboardEvent, block: HTMLElement) => {
+    const plain = !e.ctrlKey && !e.metaKey && !e.altKey
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      deselect()
+      return true
+    }
+    if (!plain) return false
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      block.classList.remove('is-selected')
+      caretTo(lineAfter(el(), block), false)
+      emit()
+      return true
+    }
+    if (e.key === 'Backspace' || e.key === 'Delete') {
+      e.preventDefault()
+      removeImageBox(block.querySelector<HTMLElement>('.note-img') ?? block)
+      return true
+    }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      e.preventDefault()
+      const down = e.key === 'ArrowDown' || e.key === 'ArrowRight'
+      const near = down ? block.nextElementSibling : block.previousElementSibling
+      if (isMediaBlock(near)) selectBlock(near)
+      else if (isLine(near)) {
+        block.classList.remove('is-selected')
+        caretTo(near, !down)
+        emit()
+      } else if (down) {
+        block.classList.remove('is-selected')
+        caretTo(lineAfter(el(), block), false)
+        emit()
+      }
+      return true
+    }
+    if (e.key.length === 1 && !e.nativeEvent.isComposing) {
+      // Друк при виділеному блоці — пише під ним
+      e.preventDefault()
+      block.classList.remove('is-selected')
+      caretTo(lineAfter(el(), block), false)
+      document.execCommand('insertText', false, e.key)
+      return true
+    }
+    return false
+  }
+
+  /** Backspace на початку рядка під медіа виділяє його, а не видаляє; Delete в кінці рядка над медіа — так само */
+  const mediaEdgeKey = (key: 'Backspace' | 'Delete') => {
+    const sel = getSelection()
+    if (!sel?.isCollapsed || !sel.rangeCount || !el().contains(sel.anchorNode)) return false
+    const line = currentBlock()
+    if (!isLine(line)) return false
+    const caret = sel.getRangeAt(0)
+    if (key === 'Backspace') {
+      if (!lineStartRange(line, caret, false)) return false
+      const prev = line.previousElementSibling as HTMLElement | null
+      if (prev?.dataset.block === 'media-pending') {
+        prev.remove()
+        emit()
+        caretTo(line, false)
+        return true
+      }
+      if (!mediaBefore(line)) return false
+      const block = backspaceIntoMedia(el(), line)
+      if (!block) return false
+      selectBlock(block)
+      emit()
+      return true
+    }
+    const next = line.nextElementSibling
+    if (!isMediaBlock(next) || !lineStartRange(line, caret, true)) return false
+    selectBlock(next)
+    return true
+  }
+
+  /** Підпис: Enter — в рядок під блоком, Backspace у порожньому — прибрати поле й виділити блок */
+  const captionKey = (e: React.KeyboardEvent, caption: HTMLElement) => {
+    if (readOnly) return
+    const block = caption.closest<HTMLElement>('[data-block="media"]')
+    if (!block) return
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      const line = lineAfter(el(), block)
+      el().focus()
+      caretTo(line, false)
+      emit()
+    } else if (e.key === 'Backspace' && !caption.textContent?.trim()) {
+      e.preventDefault()
+      caption.replaceChildren()
+      block.classList.remove('is-captioning')
+      el().focus()
+      selectBlock(block)
+      emit()
+    } else if (e.ctrlKey && ['KeyB', 'KeyI', 'KeyU'].includes(e.code)) e.preventDefault()
+  }
+  /** Підпис на blur: порожній — чистимо до :empty (без <br>) і ховаємо */
+  const captionBlur = (caption: HTMLElement) => {
+    if (caption.textContent?.trim()) return
+    caption.replaceChildren()
+    caption.closest('[data-block="media"]')?.classList.remove('is-captioning')
+  }
+  const startCaption = (box: HTMLElement) => {
+    const block = box.closest<HTMLElement>('[data-block="media"]')
+    const caption = block?.querySelector<HTMLElement>('.note-caption')
+    if (!block || !caption) return
+    block.classList.add('is-captioning')
+    caption.contentEditable = 'true'
+    caption.focus()
+    const r = document.createRange()
+    r.selectNodeContents(caption)
+    r.collapse(false)
+    select(r)
+  }
+
+  /** Заготовка: «Завантажити» відкриває вибір файлу, поле — посилання на відео */
+  const pendingTarget = useRef<HTMLElement | null>(null)
+  const removePending = (pending: HTMLElement) => {
+    const prev = pending.previousElementSibling
+    const next = pending.nextElementSibling
+    pending.remove()
+    el().focus()
+    emit()
+    const to = [prev, next, ...Array.from(el().children).reverse()].find((n) => isLine(n as Element | null)) as HTMLElement | undefined
+    if (to) caretTo(to, to === prev)
+  }
+  const fillFrom = async (pending: HTMLElement, boxes: HTMLElement[]) => {
+    if (!boxes.length || !el().contains(pending)) return
+    await afterInsert(fillPending(el(), pending, boxes))
+  }
+  const submitLink = (pending: HTMLElement) => {
+    const url = pending.querySelector<HTMLInputElement>('input')?.value.trim() ?? ''
+    if (!parseVideo(url)) return toast({ kind: 'error', title: 'Не схоже на посилання на відео' })
+    void fillFrom(pending, [makeVideo(url)])
+  }
+  const pendingKey = (e: React.KeyboardEvent, pending: HTMLElement) => {
+    if (readOnly) return
+    const input = (e.target as HTMLElement).closest('input')
+    if (e.key === 'Escape' || (e.key === 'Backspace' && !input)) {
+      e.preventDefault()
+      e.stopPropagation()
+      removePending(pending)
+    } else if (e.key === 'Enter' && input) {
+      e.preventDefault()
+      submitLink(pending)
+    }
+  }
+
   const onKeyDown = (e: React.KeyboardEvent) => {
+    const origin = e.target as HTMLElement
+    const inPending = origin.closest<HTMLElement>('[data-block="media-pending"]')
+    if (inPending && el().contains(inPending)) return pendingKey(e, inPending)
+    const inCaption = origin.closest<HTMLElement>('.note-caption')
+    if (inCaption && el().contains(inCaption)) return captionKey(e, inCaption)
     if (slash) {
       const list = matchBlocks(slash.query, !!imageOwner)
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -482,12 +756,15 @@ export const RichNote = forwardRef<RichNoteHandle, {
       return
     }
     if (readOnly || e.nativeEvent.isComposing) return
+    const picked = selectedMedia()
+    if (picked && mediaKey(e, picked)) return
     // Tab — підпункт (1.1), Shift+Tab — рівень вище; поза нумерацією Tab працює як завжди
     if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey && shiftLevel(selectedBlocks(), e.shiftKey ? -1 : 1)) return e.preventDefault()
     if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === ' ' && listKey(' ')) return e.preventDefault()
     if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Backspace' && listKey('Backspace')) return e.preventDefault()
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && (e.key === 'Backspace' || e.key === 'Delete') && mediaEdgeKey(e.key)) return e.preventDefault()
     if (e.key === ' ' && linkifyBeforeCaret(true)) return e.preventDefault()
-    if (e.key === 'Enter' && !e.ctrlKey) linkifyBeforeCaret(false)
+    if (e.key === 'Enter' && !e.ctrlKey && linkifyBeforeCaret(false) === 'block') return e.preventDefault()
     // Браузерні Ctrl+B/I/U вставляють <b>/<i>/<u>, які Kast не зберігає. Жирний — нашим стилем, решта вимкнена.
     if (e.ctrlKey && ['KeyB', 'KeyI', 'KeyU'].includes(e.code)) {
       e.preventDefault()
@@ -679,10 +956,14 @@ export const RichNote = forwardRef<RichNoteHandle, {
       }
     }
     el().focus()
-    if (item.kind === 'image') {
-      caretTo(block, true)
+    if (item.kind === 'image' || item.kind === 'video') {
+      // Заготовка на місці порожнього рядка (чи під заповненим): «Завантажити» або посилання
+      const pending = makePending(item.kind)
+      if (hasContent(block)) block.after(pending)
+      else block.replaceWith(pending)
+      ensureTrailingLine(el())
       emit()
-      return fileInput.current?.click()
+      return pending.querySelector<HTMLElement>('button')?.focus()
     }
     if (item.kind === 'task') {
       emit()
@@ -704,7 +985,10 @@ export const RichNote = forwardRef<RichNoteHandle, {
     const box = scroller.current!
     const r = b.getBoundingClientRect()
     const top = r.top - box.getBoundingClientRect().top + box.scrollTop
-    if (b.dataset.block === 'divider') return top + r.height / 2 - 12
+    if (b.dataset.block === 'divider' || b.dataset.block === 'media-pending') return top + r.height / 2 - 12
+    // Блок медіа: ручка по верху самого медіа, а не підпису
+    const media = b.dataset.block === 'media' ? b.querySelector<HTMLElement>('.note-img') : null
+    if (media) return top + (media.getBoundingClientRect().top - r.top) + 4
     const cs = getComputedStyle(b)
     const line = parseFloat(cs.lineHeight) || 27
     return top + (parseFloat(cs.paddingTop) || 0) + line / 2 - 12
@@ -738,7 +1022,7 @@ export const RichNote = forwardRef<RichNoteHandle, {
       if (ev.clientY < s.top + 32) box.scrollTop -= 12
       else if (ev.clientY > s.bottom - 32) box.scrollTop += 12
     }
-    const up = () => {
+    const up = (ev: PointerEvent) => {
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', up)
       const d = drag.current
@@ -746,6 +1030,10 @@ export const RichNote = forwardRef<RichNoteHandle, {
       setDrop(null)
       if (!d || !el().contains(d.block)) return
       if (!d.moved) {
+        const media = isMediaBlock(d.block) ? d.block.querySelector<HTMLElement>('.note-img') : null
+        // Клік по ручці блоку медіа — меню медіа, а не «Перетворити на»
+        if (media) return openMenu(ev.clientX, ev.clientY, null, media)
+        if (d.block.dataset.block === 'media-pending') return
         const r = d.block.getBoundingClientRect()
         el().focus()
         caretTo(d.block, true)
@@ -768,7 +1056,14 @@ export const RichNote = forwardRef<RichNoteHandle, {
     const root = editor.current
     if (!root) return
     const beforeInput = (e: InputEvent) => {
+      // Ввід без keydown (мобільна клавіатура, IME) при виділеному блоці — теж пише під ним
+      const picked = readOnly || !e.inputType.startsWith('insert') ? null : selectedMedia()
+      if (picked) {
+        picked.classList.remove('is-selected')
+        caretTo(lineAfter(root, picked), false)
+      }
       if (readOnly || e.inputType !== 'insertText' || e.data !== ' ') return
+      if ((e.target as HTMLElement).closest?.('.note-caption, [data-block="media-pending"]')) return
       if (listKey(' ') || linkifyBeforeCaret(true)) e.preventDefault()
     }
     root.addEventListener('beforeinput', beforeInput)
@@ -787,12 +1082,21 @@ export const RichNote = forwardRef<RichNoteHandle, {
 
   // Вставляємо лише текст, без чужої розмітки; скріншот — у фото, одне посилання — чипом
   const onPaste = (e: React.ClipboardEvent) => {
+    const origin = e.target as HTMLElement
+    // У полі посилання заготовки вставка працює як у звичайному полі
+    if (origin.closest('[data-block="media-pending"]')) return
     e.preventDefault()
     if (readOnly) return
-    const images = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/'))
-    if (images.length && imageOwner) {
+    // У підписі — лише текст в один рядок
+    if (origin.closest('.note-caption')) {
+      const line = e.clipboardData.getData('text/plain').replace(/\s*\n\s*/g, ' ')
+      if (line) document.execCommand('insertText', false, line)
+      return
+    }
+    const files = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/') || f.type.startsWith('video/'))
+    if (files.length && imageOwner) {
       const sel = getSelection()
-      return void insertImages(images, sel?.rangeCount ? sel.getRangeAt(0) : null)
+      return void insertMedia(files, sel?.rangeCount ? sel.getRangeAt(0) : null)
     }
     const text = e.clipboardData.getData('text/plain')
     if (URL_RE.test(text.trim())) {
@@ -801,7 +1105,9 @@ export const RichNote = forwardRef<RichNoteHandle, {
       const range = sel.getRangeAt(0)
       range.deleteContents()
       const video = !!parseVideo(text.trim())
-      const chip = video ? makeVideo(text.trim()) : makeLinkChip(text.trim())
+      const line = blockOf(el(), range.startContainer)
+      if (video && line && isLine(line) && !hasContent(line)) return linkToBlock(line, text.trim())
+      const chip = makeLinkChip(text.trim())
       range.insertNode(chip)
       // \u041f\u0456\u0441\u043b\u044f \u0447\u0438\u043f\u0430 \u2014 \u043f\u0440\u043e\u0431\u0456\u043b, \u0449\u043e\u0431 \u043f\u0438\u0441\u0430\u0442\u0438 \u0434\u0430\u043b\u0456; \u043f\u0456\u0441\u043b\u044f \u0432\u0456\u0434\u0435\u043e \u2014 \u043d\u0456: \u0442\u043e\u0434\u0456 \u043d\u0430\u0441\u0442\u0443\u043f\u043d\u0435 \u0432\u0456\u0434\u0435\u043e \u0441\u0442\u0430\u043d\u0435 \u043f\u043e\u0440\u0443\u0447, \u0440\u0456\u0432\u043d\u043e \u043f\u043e \u0432\u0435\u0440\u0445\u0443
       const tail = document.createTextNode(video ? '' : '\u00a0')
@@ -836,8 +1142,7 @@ export const RichNote = forwardRef<RichNoteHandle, {
       action: {
         label: 'Скасувати',
         onClick: () => {
-          // Повертаємо лише медіа: текст, дописаний після переміщення, не втрачається.
-          if (!root.isConnected || root.getAttribute('aria-readonly') === 'true' || !root.contains(box) || !root.contains(original.startContainer)) return
+              if (!root.isConnected || root.getAttribute('aria-readonly') === 'true' || !root.contains(box) || !root.contains(original.startContainer)) return
           if (moveMedia(root, box, original.cloneRange())) emit()
         },
       },
@@ -909,11 +1214,11 @@ export const RichNote = forwardRef<RichNoteHandle, {
       lastRange.current = range.cloneRange()
       return
     }
-    const images = Array.from(e.dataTransfer.files).filter((f) => f.type.startsWith('image/'))
-    if (images.length && imageOwner) {
+    const files = Array.from(e.dataTransfer.files).filter((f) => f.type.startsWith('image/') || f.type.startsWith('video/'))
+    if (files.length && imageOwner) {
       e.preventDefault()
-      // Фото лягає туди, куди його кинули
-      return void insertImages(images, mediaDropPoint(el(), null, e.target, e.clientX, e.clientY)?.range)
+      // Фото чи відео лягає туди, куди його кинули
+      return void insertMedia(files, mediaDropPoint(el(), null, e.target, e.clientX, e.clientY)?.range)
     }
     const text = e.dataTransfer.getData('text/plain')
     if (!text) return
@@ -921,6 +1226,34 @@ export const RichNote = forwardRef<RichNoteHandle, {
     const range = mediaDropPoint(el(), null, e.target, e.clientX, e.clientY)?.range
     if (range) select(range)
     document.execCommand('insertText', false, text)
+  }
+
+  /** Ширина блоку: тягнемо ручку на краю медіа; по центру — симетрично, збоку — від протилежного краю */
+  const onResizeDown = (e: React.PointerEvent) => {
+    const handle = (e.target as HTMLElement).closest<HTMLElement>('.note-media-resize')
+    const block = handle?.closest<HTMLElement>('[data-block="media"]')
+    const media = block?.querySelector<HTMLElement>('.note-img')
+    if (!handle || !block || !media || readOnly || e.button > 0) return
+    e.preventDefault()
+    e.stopPropagation()
+    const startX = e.clientX
+    const startW = media.getBoundingClientRect().width
+    const full = block.clientWidth || 1
+    const dir = handle.dataset.side === 'left' ? -1 : 1
+    const k = alignOf(block) === 'center' ? 2 : 1
+    block.classList.add('is-resizing')
+    const move = (ev: PointerEvent) => setMediaWidth(block, ((startW + dir * k * (ev.clientX - startX)) / full) * 100)
+    const up = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', up)
+      block.classList.remove('is-resizing')
+      suppressMediaClickUntil.current = performance.now() + 250
+      emit()
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', up)
   }
 
   // Кнопка копіювання в чипі
@@ -945,15 +1278,36 @@ export const RichNote = forwardRef<RichNoteHandle, {
       }
       return
     }
+    // Кнопки заготовки «/»: вибір файлу чи вставка посилання
+    const act = target.closest<HTMLButtonElement>('[data-block="media-pending"] button[data-act]')
+    const pending = act?.closest<HTMLElement>('[data-block="media-pending"]')
+    if (act && pending) {
+      e.preventDefault()
+      if (readOnly) return
+      if (act.dataset.act === 'link') return submitLink(pending)
+      pendingTarget.current = pending
+      if (fileInput.current) fileInput.current.accept = pending.dataset.kind === 'video' ? 'video/*' : 'image/*'
+      return fileInput.current?.click()
+    }
+    if (target.closest('.note-caption')) return
     const vid = target.closest('.note-video') as HTMLElement | null
     if (vid) {
       e.preventDefault()
+      const row = vid.closest<HTMLElement>('[data-block="media"]')
+      if (row && !readOnly) selectBlock(row)
       if (target.closest('.note-video-expand')) return expandVideo(vid)
-      if (!vid.classList.contains('is-playing')) playInline(vid)
+      if (!vid.classList.contains('is-playing') && !vid.classList.contains('is-missing')) void playInline(vid)
       return
     }
     const box = target.closest('.note-img') as HTMLElement | null
-    if (box) return void openViewer(box)
+    if (box) {
+      // Фото в блоці: клік виділяє блок, переглядач — подвійний клік чи меню «Відкрити»; старе фото в тексті відкривається кліком
+      const row = box.closest<HTMLElement>('[data-block="media"]')
+      if (!row) return void openViewer(box)
+      if (!readOnly) selectBlock(row)
+      else void openViewer(box)
+      return
+    }
     // Посилання відкривається в браузері кліком по чипу
     const link = (e.target as HTMLElement).closest('.note-link') as HTMLElement | null
     if (link?.dataset.url) {
@@ -996,19 +1350,22 @@ export const RichNote = forwardRef<RichNoteHandle, {
     setMenu((m) => (m ? { ...m } : m))
   }
 
-  /** Фото прибирається з тексту (зі «Скасувати») */
+  /** Фото чи відео прибирається з тексту (зі «Скасувати»); блок — цілим, курсор — у сусідній рядок */
   const removeImageBox = (box: HTMLElement) => {
+    const row = box.closest<HTMLElement>('[data-block="media"]')
+    row?.classList.remove('is-selected', 'is-captioning')
     const before = snapshot()
     const title = box.classList.contains('note-video') ? 'Відео прибрано' : 'Фото прибрано'
-    box.remove()
+    if (!row || !el().contains(row)) {
+      box.remove()
+      return done(title, before)
+    }
+    const near = [row.nextElementSibling, row.previousElementSibling]
+    row.remove()
     done(title, before)
-  }
-  /** Розмір чи обтікання фото змінюється одразу, меню лишається відкритим */
-  const restyleImage = (box: HTMLElement, patch: { size?: ImgSize; wrap?: ImgWrap }) => {
-    if (patch.size) box.dataset.size = patch.size
-    if (patch.wrap) box.dataset.wrap = patch.wrap
-    emit()
-    setMenu((m) => (m ? { ...m } : m))
+    el().focus()
+    const to = [...near, el().lastElementChild].find((n) => isLine(n)) as HTMLElement | undefined
+    if (to) caretTo(to, to !== near[0])
   }
 
   const close = useCallback(() => {
@@ -1062,7 +1419,28 @@ export const RichNote = forwardRef<RichNoteHandle, {
   const isLink = !!menu?.chip?.classList.contains('note-link')
   const openItem: MenuAction = { label: 'Відкрити', icon: 'arrowUpRight', onSelect: () => (window.open(chipText(menu!.chip!), '_blank'), close()) }
   const imgBox = menu?.img ?? null
-  const imageItems: MenuAction[] = imgBox
+  const isVideo = !!imgBox?.classList.contains('note-video')
+  const isLocal = !!imgBox?.dataset.local
+  /** Медіа в блоці (нове) чи старе фото в тексті */
+  const inBlock = !!imgBox?.closest('[data-block="media"]')
+  const captionItem: MenuAction[] = imgBox && inBlock && !readOnly ? [{ label: 'Підпис', icon: 'type', onSelect: () => (close(), startCaption(imgBox)) }] : []
+  const legacyItem: MenuAction[] =
+    imgBox && !inBlock && !readOnly
+      ? [
+          {
+            label: 'Окремим блоком',
+            icon: 'wrapBlock',
+            onSelect: () => {
+              const before = snapshot()
+              close()
+              toMediaBlock(el(), imgBox)
+              done('Фото стало окремим блоком', before, true)
+            },
+          },
+        ]
+      : []
+  const removeItem: MenuAction[] = imgBox && !readOnly ? [{ label: 'Прибрати з нотатки', icon: 'trashLines', tone: 'danger', onSelect: () => (close(), removeImageBox(imgBox)) }] : []
+  const imageItems: MenuAction[] = imgBox && !isVideo
     ? [
         { label: 'Відкрити', icon: 'image', onSelect: () => (close(), openViewer(imgBox)) },
         {
@@ -1074,10 +1452,8 @@ export const RichNote = forwardRef<RichNoteHandle, {
             if (file) downloadImage(file)
           },
         },
-        ...(readOnly ? [] : [{ label: 'Прибрати з нотатки', icon: 'trashLines', tone: 'danger', onSelect: () => (close(), removeImageBox(imgBox)) } as MenuAction]),
       ]
     : []
-  const isVideo = !!imgBox?.classList.contains('note-video')
   const moveItems: MenuAction[] = imgBox && !readOnly
     ? [
         { label: 'Перемістити вище', icon: 'arrowUp', disabled: !adjacentMediaPoint(el(), imgBox, -1), onSelect: () => (close(), moveAdjacent(imgBox, -1)) },
@@ -1085,26 +1461,34 @@ export const RichNote = forwardRef<RichNoteHandle, {
       ]
     : []
   const videoItems: MenuAction[] = isVideo
-    ? [
-        { label: 'Розгорнути плеєр', icon: 'play', onSelect: () => (close(), expandVideo(imgBox!)) },
-        { label: 'Відкрити в браузері', icon: 'arrowUpRight', onSelect: () => (close(), window.open(imgBox!.dataset.url, '_blank')) },
-        { label: 'Копіювати посилання', icon: 'copy', onSelect: () => (copy(imgBox!.dataset.url ?? ''), close()) },
-        ...(readOnly
-          ? []
-          : [
-              {
-                label: 'Показати як посилання',
-                icon: 'link',
-                onSelect: () => {
-                  const before = snapshot()
-                  imgBox!.replaceWith(makeLinkChip(imgBox!.dataset.url ?? ''))
-                  close()
-                  done('Відео стало посиланням', before, true)
-                },
-              } as MenuAction,
-              { label: 'Прибрати з нотатки', icon: 'trashLines', tone: 'danger', onSelect: () => (close(), removeImageBox(imgBox!)) } as MenuAction,
-            ]),
-      ]
+    ? isLocal
+      ? []
+      : [
+          { label: 'Розгорнути плеєр', icon: 'play', onSelect: () => (close(), expandVideo(imgBox!)) },
+          { label: 'Відкрити в браузері', icon: 'arrowUpRight', onSelect: () => (close(), window.open(imgBox!.dataset.url, '_blank')) },
+          { label: 'Копіювати посилання', icon: 'copy', onSelect: () => (copy(imgBox!.dataset.url ?? ''), close()) },
+          ...(readOnly
+            ? []
+            : [
+                {
+                  label: 'Показати як посилання',
+                  icon: 'link',
+                  onSelect: () => {
+                    const before = snapshot()
+                    const chip = makeLinkChip(imgBox!.dataset.url ?? '')
+                    const row = imgBox!.closest<HTMLElement>('[data-block="media"]')
+                    // Блок відео стає рядком з посиланням
+                    if (row) {
+                      const line = document.createElement('div')
+                      line.append(chip, document.createTextNode(' '))
+                      row.replaceWith(line)
+                    } else imgBox!.replaceWith(chip)
+                    close()
+                    done('Відео стало посиланням', before, true)
+                  },
+                } as MenuAction,
+              ]),
+        ]
     : []
   /** «Підпункт» і «Рівень вище» — тільки коли рядок під курсором уже в нумерації */
   const levelItems = (): MenuAction[] => {
@@ -1151,10 +1535,8 @@ export const RichNote = forwardRef<RichNoteHandle, {
     done('Кнопку додано', before, true)
   }
 
-  const items: MenuAction[] = isVideo
-    ? [...videoItems, ...moveItems]
-    : imgBox
-    ? [...imageItems, ...moveItems]
+  const items: MenuAction[] = imgBox
+    ? [...imageItems, ...videoItems, ...captionItem, ...legacyItem, ...moveItems, ...removeItem]
     : readOnly
     ? isLink
       ? [openItem, copyItem]
@@ -1169,8 +1551,18 @@ export const RichNote = forwardRef<RichNoteHandle, {
                 icon: 'play',
                 onSelect: () => {
                   const before = snapshot()
-                  menu!.chip!.replaceWith(makeVideo(chipText(menu!.chip!)))
+                  const chip = menu!.chip!
+                  const url = chipText(chip)
+                  const line = blockOf(el(), chip)
+                  chip.remove()
                   close()
+                  if (line) {
+                    // Відео — блоком під рядком
+                    const end = document.createRange()
+                    end.selectNodeContents(line)
+                    end.collapse(false)
+                    placeMedia(el(), end, [makeVideo(url)])
+                  }
                   done('Посилання стало відео', before, true)
                 },
               } as MenuAction,
@@ -1372,7 +1764,11 @@ export const RichNote = forwardRef<RichNoteHandle, {
           data-painting={painter ? '' : undefined}
           data-placeholder={placeholder}
           data-empty={(empty && !readOnly) || undefined}
-          onInput={() => {
+          onInput={(e) => {
+            const origin = e.target as HTMLElement
+            // Текст підпису й поле посилання заготовки — не рядки нотатки: без «---», «/» і типів рядка
+            if (origin.closest('[data-block="media-pending"]')) return
+            if (origin.closest('.note-caption')) return emit()
             clearExtra()
             // «---» у порожньому рядку — роздільник, як у Notion
             const line = currentBlock()
@@ -1388,6 +1784,8 @@ export const RichNote = forwardRef<RichNoteHandle, {
           onMouseDown={(e) => {
             if (slash) setSlash(null)
             if (e.button !== 0) return
+            // Клік повз виділений блок знімає виділення
+            if (!(e.target as HTMLElement).closest('.is-selected .note-img')) deselect()
             // Ctrl + виділення додає ще один шматок (як у Word); звичайний клік — починає наново
             if (e.ctrlKey || e.metaKey) {
               const sel = getSelection()
@@ -1403,8 +1801,23 @@ export const RichNote = forwardRef<RichNoteHandle, {
           onDragStart={onDragStart}
           onDrop={onDrop}
           onClick={onClick}
+          onDoubleClick={(e) => {
+            // Фото в блоці відкривається в переглядачі подвійним кліком
+            const box = (e.target as HTMLElement).closest<HTMLElement>('[data-block="media"] .note-img[data-file]')
+            if (box) void openViewer(box)
+          }}
+          onPointerDown={onResizeDown}
           onContextMenu={onContextMenu}
-          onBlur={emit}
+          onBlur={(e) => {
+            const origin = e.target as HTMLElement
+            const caption = origin.closest<HTMLElement>('.note-caption')
+            if (caption) captionBlur(caption)
+            else if (origin === editor.current && !(e.relatedTarget instanceof Node && el().contains(e.relatedTarget))) {
+              // Фокус пішов з редактора — виділення блоку знімаємо (рядок під ним повертається)
+              el().querySelectorAll('.is-selected').forEach((b) => b.classList.remove('is-selected'))
+            }
+            emit()
+          }}
           className="note-editor min-h-full w-full text-[17px] leading-[1.6] font-medium text-ink outline-none"
         />
         {hover && !readOnly && (
@@ -1423,13 +1836,18 @@ export const RichNote = forwardRef<RichNoteHandle, {
         <input
           ref={fileInput}
           type="file"
-          accept="image/*"
+          accept="image/*,video/*"
           multiple
           hidden
-          onChange={(e) => {
+          onChange={async (e) => {
             const files = Array.from(e.target.files ?? [])
             e.target.value = ''
-            if (files.length) insertImages(files)
+            const pending = pendingTarget.current
+            pendingTarget.current = null
+            if (!files.length || readOnly || !imageOwner) return
+            // Файли з заготовки «/» замінюють її; решта — туди, де курсор
+            if (pending && el().contains(pending)) await fillFrom(pending, await makeBoxes(files))
+            else void insertMedia(files)
           }}
         />
       </div>
@@ -1456,7 +1874,7 @@ export const RichNote = forwardRef<RichNoteHandle, {
           header={
             readOnly || menu.chip ? undefined : (
               <div className="flex flex-col gap-2">
-                {imgBox ? <ImageBar box={imgBox} onChange={(patch) => restyleImage(imgBox, patch)} /> : hasText && formatRange && <FormatBar range={formatRange} own={ownStyles(el(), formatRange)} onStyle={(prop, value) => restyle({ [prop]: value })} />}
+                {!imgBox && hasText && formatRange && <FormatBar range={formatRange} own={ownStyles(el(), formatRange)} onStyle={(prop, value) => restyle({ [prop]: value })} />}
                 <AlignBar value={alignOf(alignTargets()[0] ?? null)} onChange={align} />
               </div>
             )
@@ -1510,49 +1928,6 @@ function AlignBar({ value, onChange }: { value: Align; onChange: (v: Align) => v
           </button>
         ))}
       </div>
-    </div>
-  )
-}
-
-const IMG_SIZES: { value: ImgSize; label: string }[] = [
-  { value: 's', label: 'Малий' },
-  { value: 'm', label: 'Середній' },
-  { value: 'l', label: 'Великий' },
-]
-const IMG_WRAPS: { value: ImgWrap; label: string; icon: IconName }[] = [
-  { value: 'left', label: 'Ліворуч — текст праворуч', icon: 'wrapLeft' },
-  { value: 'right', label: 'Праворуч — текст ліворуч', icon: 'wrapRight' },
-  { value: 'inline', label: 'У рядку з текстом', icon: 'wrapInline' },
-  { value: 'block', label: 'Окремим блоком', icon: 'wrapBlock' },
-]
-
-/** Верх меню фото: розмір і обтікання текстом, як у Word */
-function ImageBar({ box, onChange }: { box: HTMLElement; onChange: (patch: { size?: ImgSize; wrap?: ImgWrap }) => void }) {
-  const [, redraw] = useState(0)
-  const row = <T extends string>(label: string, options: { value: T; label: string; icon?: IconName }[], cur: string, set: (v: T) => void) => (
-    <div className="flex flex-col gap-1">
-      <span className="px-1 text-[12px] font-bold text-muted">{label}</span>
-      <div role="group" aria-label={label} className="flex gap-0.5 rounded-[19px] bg-tile p-[3px]">
-        {options.map((o) => (
-          <button
-            key={o.value}
-            type="button"
-            aria-label={o.label}
-            title={o.label}
-            aria-pressed={o.value === cur}
-            onClick={() => (set(o.value), redraw((n) => n + 1))}
-            className={cn('grid h-[34px] min-w-0 flex-1 place-items-center rounded-2xl px-2 text-[13px] font-bold whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-growth', o.value === cur ? 'bg-paper text-ink' : 'text-white hover:bg-steel')}
-          >
-            {o.icon ? <Icon name={o.icon} size={21} /> : o.label}
-          </button>
-        ))}
-      </div>
-    </div>
-  )
-  return (
-    <div className="flex flex-col gap-2">
-      {row('Розмір', IMG_SIZES, box.dataset.size ?? 'm', (size) => onChange({ size }))}
-      {row('Обтікання текстом', IMG_WRAPS, box.dataset.wrap ?? 'left', (wrap) => onChange({ wrap }))}
     </div>
   )
 }
