@@ -64,6 +64,7 @@ export function maxLevel(block: HTMLElement) {
 /** Підпункт без пункту над ним (номер прибрали, рядок видалили) підтягуємо вгору — інакше вийде «0.1.» */
 export function normalizeLevels(editor: HTMLElement) {
   for (const b of Array.from(editor.children) as HTMLElement[]) {
+    if (isMediaRow(b)) continue
     if (b.dataset.list !== 'ol') b.removeAttribute('data-level')
     else if (levelOf(b) > maxLevel(b)) setLevel(b, maxLevel(b))
   }
@@ -111,6 +112,55 @@ const SIZES: ImgSize[] = ['s', 'm', 'l']
 const WRAPS: ImgWrap[] = ['left', 'right', 'inline', 'block']
 const FILE_ID = /^[0-9a-f-]{36}$/i
 
+/* ───────── Блоки медіа (рядок верхнього рівня; логіка вставки — у mediaBlocks.ts) ───────── */
+
+export const MIN_MEDIA_WIDTH = 25
+/** Ширина медіа у %: ціле 25–100; не число — 100 */
+export function clampMediaWidth(n: number) {
+  if (!Number.isFinite(n)) return 100
+  return Math.min(100, Math.max(MIN_MEDIA_WIDTH, Math.round(n)))
+}
+/** Блок медіа чи заготовка — рядок, який не є текстом */
+const isMediaRow = (n: Node | null | undefined) => {
+  const b = (n as HTMLElement | null)?.dataset?.block
+  return b === 'media' || b === 'media-pending'
+}
+
+export interface MediaBlockInit {
+  /** Ширина у %, 25–100; за замовчуванням 100 */
+  width?: number
+  caption?: string
+  align?: Align
+}
+
+/** Блок медіа: рядок верхнього рівня з фото чи відео, двома ручками ширини й підписом */
+export function makeMediaBlock(box: HTMLElement, opts: MediaBlockInit = {}) {
+  const width = clampMediaWidth(opts.width ?? 100)
+  const block = document.createElement('div')
+  block.dataset.block = 'media'
+  block.contentEditable = 'false'
+  if (width < 100) block.dataset.width = String(width)
+  if (opts.align === 'center' || opts.align === 'right') block.style.textAlign = opts.align
+  // У блоці розмір і обтікання не потрібні: ширина — у відсотках
+  box.removeAttribute('data-size')
+  box.removeAttribute('data-wrap')
+  box.style.width = `${width}%`
+  const handle = (side: 'left' | 'right') => {
+    const h = document.createElement('span')
+    h.className = 'note-media-resize'
+    h.dataset.side = side
+    h.contentEditable = 'false'
+    return h
+  }
+  const caption = document.createElement('div')
+  caption.className = 'note-caption'
+  caption.contentEditable = 'true'
+  caption.dataset.placeholder = 'Підпис'
+  if (opts.caption) caption.textContent = opts.caption
+  block.append(handle('left'), box, handle('right'), caption)
+  return block
+}
+
 /** Окрема ручка лишається доступною навіть коли всередині відео вже працює iframe. */
 function mediaDragHandle() {
   return '<button type="button" class="note-media-drag" draggable="true" aria-label="Перемістити медіа" title="Перетягніть, щоб перемістити · Alt+↑ / Alt+↓"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="5" r="1.5"/><circle cx="15" cy="5" r="1.5"/><circle cx="9" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="9" cy="19" r="1.5"/><circle cx="15" cy="19" r="1.5"/></svg></button>'
@@ -142,6 +192,23 @@ export function serialize(editor: HTMLElement) {
   })
   copy.querySelectorAll('.note-video').forEach((v) => (v.innerHTML = ''))
   copy.querySelectorAll('.note-img img').forEach((img) => img.removeAttribute('src'))
+  // Блоки медіа: заготовки й ручки не зберігаємо; ширину, редагованість і вигляд відновлює sanitize
+  copy.querySelectorAll('[data-block="media-pending"], .note-media-resize').forEach((n) => n.remove())
+  copy.querySelectorAll<HTMLElement>('[data-block="media"]').forEach((block) => {
+    block.removeAttribute('contenteditable')
+    block.classList.remove('is-selected')
+    if (!block.getAttribute('class')) block.removeAttribute('class')
+    block.querySelectorAll<HTMLElement>('.note-img').forEach((m) => {
+      m.removeAttribute('contenteditable')
+      m.removeAttribute('style')
+      m.innerHTML = ''
+    })
+    block.querySelectorAll<HTMLElement>('.note-caption').forEach((c) => {
+      if (!c.textContent?.trim()) return void c.remove()
+      c.removeAttribute('contenteditable')
+      c.removeAttribute('data-placeholder')
+    })
+  })
   return copy.innerHTML
 }
 
@@ -222,9 +289,12 @@ const PLAY_ICON =
 
 /** Обкладинка відео: картинка (якщо є), назва сервісу й кругла кнопка ▶ */
 export function videoCover(box: HTMLElement) {
-  const info = parseVideo(box.dataset.url ?? '')
-  if (!info) return
-  box.innerHTML = `<span class="note-video-frame">${info.thumb ? `<img src="${info.thumb}" alt="" draggable="false">` : ''}<span class="note-video-badge">${esc(info.label)}</span><span class="note-video-play">${PLAY_ICON}</span></span>` + mediaDragHandle()
+  // Відео з диска: без зовнішньої картинки, справжній плеєр підставляє редактор
+  const local = !!box.dataset.local
+  const info = local ? null : parseVideo(box.dataset.url ?? '')
+  if (!local && !info) return
+  const label = info ? info.label : 'Відео'
+  box.innerHTML = `<span class="note-video-frame">${info?.thumb ? `<img src="${info.thumb}" alt="" draggable="false">` : ''}<span class="note-video-badge">${esc(label)}</span><span class="note-video-play">${PLAY_ICON}</span></span>` + mediaDragHandle()
 }
 
 /**
@@ -244,9 +314,14 @@ export function makeVideo(url: string, size: ImgSize = 'm', wrap: ImgWrap = 'lef
 }
 
 /** Відео з диска (лише на цьому пристрої): у HTML — тільки id запису в db.videos */
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
 export function makeLocalVideo(id: string): HTMLElement {
-  throw new Error('Не реалізовано: З1')
+  const box = document.createElement('span')
+  box.className = 'note-img note-video'
+  box.contentEditable = 'false'
+  box.dataset.local = id
+  box.draggable = true
+  videoCover(box)
+  return box
 }
 
 /** Чип «кнопка копіювання»: текст + кругла кнопка копіювання */
@@ -266,6 +341,57 @@ export function textToHtml(text: string) {
     .split('\n')
     .map((l) => `<div>${l ? esc(l) : '<br>'}</div>`)
     .join('')
+}
+
+/** Спан зі стилем тексту: лише дозволені властивості (кольори — з палітри) */
+function styledSpan(el: HTMLElement) {
+  const span = document.createElement('span')
+  for (const p of STYLE_PROPS) {
+    const v = el.style.getPropertyValue(p)
+    if (v && (!COLOR_PROPS.includes(p) || PALETTE_RE.test(v))) span.style.setProperty(p, v)
+  }
+  return span
+}
+
+/** Підпис медіа: лише текст, <br> і <span style>; решту розмітки розгортаємо в текст */
+function cleanInline(from: Node, to: Node) {
+  from.childNodes.forEach((n) => {
+    if (n.nodeType === Node.TEXT_NODE) return void to.appendChild(document.createTextNode(n.textContent ?? ''))
+    if (n.nodeType !== Node.ELEMENT_NODE) return
+    const el = n as HTMLElement
+    if (el.tagName === 'BR') return void to.appendChild(document.createElement('br'))
+    if (el.tagName === 'SPAN' && el.getAttribute('style')) {
+      const span = styledSpan(el)
+      cleanInline(el, span)
+      return void to.appendChild(span)
+    }
+    cleanInline(el, to)
+  })
+}
+
+/** Блок медіа зі збереженого HTML; без валідного фото чи відео всередині — null */
+function cleanMediaBlock(el: HTMLElement): HTMLElement | null {
+  const m = el.querySelector<HTMLElement>('.note-img')
+  if (!m) return null
+  let box: HTMLElement
+  if (m.classList.contains('note-video')) {
+    const { local = '', url = '' } = m.dataset
+    if (local) {
+      if (!FILE_ID.test(local)) return null
+      box = makeLocalVideo(local)
+    } else if (parseVideo(url)) box = makeVideo(url)
+    else return null
+  } else {
+    const { file = '' } = m.dataset
+    if (!FILE_ID.test(file)) return null
+    box = makeImage(file)
+  }
+  const raw = el.dataset.width
+  const align = ALIGNS.includes(el.style.textAlign as Align) ? (el.style.textAlign as Align) : undefined
+  const block = makeMediaBlock(box, { width: raw === undefined || !raw.trim() ? 100 : Number(raw), align })
+  const caption = el.querySelector('.note-caption')
+  if (caption) cleanInline(caption, block.querySelector('.note-caption')!)
+  return block
 }
 
 /** Лишаємо тільки свою розмітку: рядки, стилі шрифту й чипи (дані можуть прийти із синхронізації) */
@@ -295,6 +421,12 @@ export function sanitize(html: string) {
         return void to.appendChild(URL_RE.test(url) ? makeLinkChip(url) : document.createTextNode(url))
       }
       if (el.classList.contains('note-chip')) return void to.appendChild(makeChip(el.querySelector('.note-chip-text')?.textContent ?? el.textContent ?? ''))
+      if (el.tagName === 'DIV' && el.dataset.block === 'media-pending') return
+      if (el.tagName === 'DIV' && el.dataset.block === 'media') {
+        const block = to === out ? cleanMediaBlock(el) : null
+        if (block) to.appendChild(block)
+        return
+      }
       if (el.tagName === 'DIV') {
         const div = document.createElement('div')
         if (el.dataset.list === 'ol' || el.dataset.list === 'ul') div.dataset.list = el.dataset.list
@@ -315,11 +447,7 @@ export function sanitize(html: string) {
         return void to.appendChild(div)
       }
       if (el.tagName === 'SPAN' && el.getAttribute('style')) {
-        const span = document.createElement('span')
-        for (const p of STYLE_PROPS) {
-          const v = el.style.getPropertyValue(p)
-          if (v && (!COLOR_PROPS.includes(p) || PALETTE_RE.test(v))) span.style.setProperty(p, v)
-        }
+        const span = styledSpan(el)
         walk(el, span)
         return void to.appendChild(span)
       }
@@ -344,7 +472,7 @@ function migrateTypedNumbers(root: HTMLElement) {
     run = []
   }
   for (const node of Array.from(root.children) as HTMLElement[]) {
-    const n = node.tagName === 'DIV' ? Number((node.textContent ?? '').match(/^(\d+)[.)]\s/)?.[1]) : NaN
+    const n = node.tagName === 'DIV' && !isMediaRow(node) ? Number((node.textContent ?? '').match(/^(\d+)[.)]\s/)?.[1]) : NaN
     if (n === run.length + 1) run.push(node)
     else {
       finish()
@@ -380,7 +508,9 @@ export function blocksIn(editor: HTMLElement, range: Range) {
 }
 
 /** Номери малює CSS; якщо всі рядки вже в списку — прибрати нумерацію. */
-export function toggleNumbering(blocks: HTMLElement[]) {
+export function toggleNumbering(rows: HTMLElement[]) {
+  const blocks = rows.filter((b) => !isMediaRow(b))
+  if (!blocks.length) return false
   const all = blocks.every((b) => b.dataset.list === 'ol')
   blocks.forEach((b) => {
     if (all) {
@@ -450,7 +580,10 @@ export function applyStyles(editor: HTMLElement, range: Range, styles: Styles) {
     span.replaceWith(...kids)
     bounds.push([kids[0], kids[kids.length - 1]])
   }
-  for (const block of blocksIn(editor, range)) {
+  for (const row of blocksIn(editor, range)) {
+    // У блоці медіа стилізується лише підпис
+    const block = isMediaRow(row) ? row.querySelector<HTMLElement>('.note-caption') : row
+    if (!block) continue
     const sub = document.createRange()
     sub.selectNodeContents(block)
     if (block.contains(range.startContainer) || block === range.startContainer) sub.setStart(range.startContainer, range.startOffset)
@@ -536,7 +669,7 @@ export function findAll(editor: HTMLElement, query: string): Range[] {
   for (const block of Array.from(editor.children)) {
     const nodes: Text[] = []
     const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT, {
-      acceptNode: (n) => (n.parentElement?.closest('.note-chip, .note-img') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+      acceptNode: (n) => (n.parentElement?.closest('.note-chip, .note-img, [data-block="media-pending"]') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
     })
     while (walker.nextNode()) nodes.push(walker.currentNode as Text)
     const text = nodes.map((t) => t.data).join('').toLowerCase()
@@ -581,6 +714,17 @@ export function plainText(editor: HTMLElement, range?: Range) {
       count.fill(0, level)
     }
     if (range && (!range.intersectsNode(node) || range.collapsed)) continue
+    if (isMediaRow(node)) {
+      // Блок медіа: посилання на відео (воно саме є змістом) і підпис; заготовка й фото без підпису рядка не дають
+      const media = node as HTMLElement
+      if (media.dataset.block === 'media') {
+        const url = media.querySelector<HTMLElement>('.note-video')?.dataset.url
+        if (url) lines.push(url)
+        const caption = textOf(media.querySelector('.note-caption') ?? document.createDocumentFragment()).trim()
+        if (caption) lines.push(caption)
+      }
+      continue
+    }
     const sub = range ? rangeIn(node, range) : null
     if (sub?.collapsed) continue
     const text = textOf(sub ? sub.cloneContents() : node)
