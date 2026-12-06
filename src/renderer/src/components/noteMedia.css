@@ -42,3 +42,195 @@
   .note-editor .note-video-badge { left: 62px; }
   .note-editor[aria-readonly='true'] .note-video-badge { left: 10px; }
 }
+
+/* ── Блок медіа: рядок верхнього рівня [ручка][медіа][ручка] + підпис окремим рядком ── */
+.note-editor > div[data-block='media'] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: flex-start;
+  margin: 8px 0;
+  user-select: none;
+}
+.note-editor > div[data-block='media'][style*='center'] { justify-content: center; }
+.note-editor > div[data-block='media'][style*='right'] { justify-content: flex-end; }
+.note-editor > div[data-block='media'] > .note-img {
+  display: block;
+  float: none;
+  flex: 0 1 auto;
+  max-width: 100%;
+  margin: 0;
+}
+.note-editor > div[data-block='media'] > .note-img > .note-media-drag { display: none; }
+.note-editor > div[data-block='media'].is-selected > .note-img { box-shadow: 0 0 0 3px var(--color-growth); }
+.note-editor > div[data-block='media'].is-resizing > .note-img { transition: none; }
+.note-editor > div[data-block='media'].is-resizing { cursor: ew-resize; }
+
+/* Ручки ширини: нульова ширина в потоці, «язичок» усередині краю медіа */
+.note-editor .note-media-resize {
+  position: relative;
+  z-index: 3;
+  flex: 0 0 0;
+  align-self: stretch;
+  width: 0;
+  cursor: ew-resize;
+  touch-action: none;
+}
+.note-editor .note-media-resize::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  width: 6px;
+  height: 44px;
+  max-height: 60%;
+  margin-top: -22px;
+  border-radius: 3px;
+  background: var(--color-canvas);
+  box-shadow: 0 0 0 2px var(--color-paper);
+  opacity: 0;
+  transition: opacity 120ms ease, background 120ms ease;
+}
+.note-editor .note-media-resize[data-side='left']::before { left: 8px; }
+.note-editor .note-media-resize[data-side='right']::before { right: 8px; }
+.note-editor > div[data-block='media']:hover > .note-media-resize::before,
+.note-editor > div[data-block='media'].is-selected > .note-media-resize::before,
+.note-editor > div[data-block='media'].is-resizing > .note-media-resize::before { opacity: 1; }
+.note-editor .note-media-resize:hover::before,
+.note-editor > div[data-block='media'].is-resizing > .note-media-resize::before { background: var(--color-growth); }
+.note-editor[aria-readonly='true'] .note-media-resize { display: none; }
+
+/* Підпис */
+.note-editor .note-caption {
+  flex: 1 0 100%;
+  box-sizing: border-box;
+  min-height: 1.4em;
+  margin-top: 8px;
+  color: var(--color-muted);
+  font-size: 14px;
+  line-height: 1.4;
+  outline: none;
+  user-select: text;
+  cursor: text;
+}
+.note-editor > div[data-block='media']:not(.is-captioning) > .note-caption:empty { display: none; }
+.note-editor .note-caption:empty:focus::before {
+  content: attr(data-placeholder);
+  color: var(--color-muted);
+  opacity: 0.7;
+  pointer-events: none;
+}
+.note-editor[aria-readonly='true'] .note-caption { cursor: default; }
+
+/* Заготовка з меню «/»: плашка на всю ширину, радіус 20 (як у фото), кнопки 10 = 20 − відступ */
+.note-editor > div[data-block='media-pending'] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+  margin: 8px 0;
+  padding: 10px;
+  border-radius: 20px;
+  background: var(--color-paper-line);
+  color: var(--color-ink);
+  user-select: none;
+}
+.note-pending-title {
+  display: flex;
+  flex: 1 1 140px;
+  align-items: center;
+  gap: 10px;
+  padding-left: 8px;
+  font-size: 15px;
+  font-weight: 800;
+}
+.note-pending-title::before {
+  content: '';
+  flex: none;
+  width: 22px;
+  height: 22px;
+  background: currentColor;
+  opacity: 0.55;
+  -webkit-mask: var(--note-pending-icon) center / contain no-repeat;
+  mask: var(--note-pending-icon) center / contain no-repeat;
+}
+.note-editor > div[data-block='media-pending'][data-kind='image'] {
+  --note-pending-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='4' width='18' height='16' rx='3'/%3E%3Ccircle cx='9' cy='10' r='1.8'/%3E%3Cpath d='m4 18 5-5 4 4 3-3 4 4'/%3E%3C/svg%3E");
+}
+.note-editor > div[data-block='media-pending'][data-kind='video'] {
+  --note-pending-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='5' width='18' height='14' rx='3'/%3E%3Cpath d='m10 9.5 5 2.5-5 2.5z'/%3E%3C/svg%3E");
+}
+.note-editor > div[data-block='media-pending'] button {
+  height: 40px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--color-canvas);
+  color: var(--color-white);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 800;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+.note-editor > div[data-block='media-pending'] button:hover { background: var(--color-steel); }
+.note-editor > div[data-block='media-pending'] button:disabled { opacity: 0.5; cursor: default; }
+.note-pending-link {
+  flex: 1 1 200px;
+  min-width: 0;
+  height: 40px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font: inherit;
+  font-size: 14px;
+  user-select: text;
+}
+.note-pending-link::placeholder { color: var(--color-muted); }
+.note-editor > div[data-block='media-pending'] button:focus-visible,
+.note-pending-link:focus-visible { outline: 2px solid var(--color-growth); outline-offset: 2px; }
+@media (max-width: 520px) {
+  .note-editor > div[data-block='media-pending'] { flex-direction: column; align-items: stretch; }
+  .note-pending-title { flex: none; }
+  .note-pending-link { flex: none; }
+  .note-editor > div[data-block='media-pending'] button { width: 100%; }
+}
+
+/* Відео: локальне заповнює кадр як iframe; відсутнє на пристрої — без ▶ і приглушене */
+.note-editor .note-video-frame video { object-fit: contain; background: var(--color-canvas); }
+.note-video.is-missing { cursor: default; }
+.note-video.is-missing:hover { box-shadow: none; }
+.note-video.is-missing .note-video-play,
+.note-video.is-missing .note-video-expand { display: none; }
+.note-video.is-missing .note-video-frame { background: var(--color-paper-line); }
+.note-video-missing {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  color: var(--color-muted);
+  font-size: 14px;
+  font-weight: 700;
+  text-align: center;
+}
+
+/* На дотик: зона ручки 44 px, у виділеному блоці язичок видно завжди */
+@media (pointer: coarse) {
+  .note-editor .note-media-resize::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 44px;
+  }
+  .note-editor .note-media-resize[data-side='left']::after { left: 0; }
+  .note-editor .note-media-resize[data-side='right']::after { right: 0; }
+  .note-editor > div[data-block='media'].is-selected > .note-media-resize::before { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .note-editor .note-media-resize::before,
+  .note-editor > div[data-block='media-pending'] button { transition: none; }
+}

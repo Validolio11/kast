@@ -6,7 +6,7 @@ import { EmojiPicker } from '@/components/EmojiPicker'
 import { createNote, noteTitle, removeNote, updateNote } from '@/data/notes'
 import { captureToInbox } from '@/data/tasks'
 import { RichNote, type RichNoteHandle } from '@/components/RichNote'
-import { DropHint, pickImages, useImageDrop } from '@/components/Attachments'
+import { DropHint, pickMedia, useImageDrop } from '@/components/Attachments'
 import { db } from '@/data/db'
 import { htmlToText, textToHtml } from '@/components/richText'
 import type { Note } from '@/data/db'
@@ -358,7 +358,7 @@ function Sheet({ note, titleRef, onDeleted, onBack }: { note: Note; titleRef: Re
   const html = pages[page] ?? pages[0]
   const locked = !!note.locked
   // Фото можна кинути будь-куди на аркуш — додається в кінець тексту (або туди, де курсор)
-  const drop = useImageDrop((files) => editorRef.current?.insertImages(files), !locked)
+  const drop = useImageDrop((files) => editorRef.current?.insertMedia(files), !locked)
   const toggleLock = () => {
     flush()
     updateNote(note.id, { locked: locked ? undefined : 1 })
@@ -392,7 +392,7 @@ function Sheet({ note, titleRef, onDeleted, onBack }: { note: Note; titleRef: Re
   const actionItems: MenuAction[] = [
     ...(!locked
       ? ([
-          { label: 'Додати фото', icon: 'image', shortcut: 'Ctrl+V', onSelect: () => (setActions(null), pickImages((files) => editorRef.current?.insertImages(files))) },
+          { label: 'Додати фото чи відео', icon: 'image', shortcut: 'Ctrl+V', onSelect: () => (setActions(null), pickMedia((files) => editorRef.current?.insertMedia(files))) },
           { label: 'Нова сторінка', icon: 'plus', shortcut: 'Ctrl+Shift+N', onSelect: () => (setActions(null), addPage()) },
         ] as MenuAction[])
       : []),
