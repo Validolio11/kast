@@ -243,6 +243,12 @@ export function makeVideo(url: string, size: ImgSize = 'm', wrap: ImgWrap = 'lef
   return box
 }
 
+/** Відео з диска (лише на цьому пристрої): у HTML — тільки id запису в db.videos */
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+export function makeLocalVideo(id: string): HTMLElement {
+  throw new Error('Не реалізовано: З1')
+}
+
 /** Чип «кнопка копіювання»: текст + кругла кнопка копіювання */
 export function makeChip(text: string) {
   const chip = document.createElement('span')
