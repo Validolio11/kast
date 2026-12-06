@@ -1,5 +1,5 @@
 # Специфікація: фото й відео в блокноті, як у Notion
-Версія: 1 · Бриф: `1-brif.md`
+Версія: 2 · Бриф: `1-brif.md`
 
 ## Огляд
 Фото й відео в нотатці стають **окремим блоком** — рядком верхнього рівня редактора `<div data-block="media">`, а не плаваючим `span` усередині рядка тексту. Під блоком завжди можна писати: вставка ділить рядок, курсор ставиться в рядок під медіа, наприкінці нотатки після медіа завжди є порожній рядок. У блоку є ширина (тягнути за край, 25–100 %), підпис і плашка-заготовка з меню «/» («Фото», «Відео»). Відео з диска зберігаються лише локально (нова таблиця Dexie `videos`, без синхронізації). Уся логіка DOM винесена в чисті модулі (`mediaBlocks.ts`, `richText.ts`), які тестуються в Node через happy-dom; React-компонент `RichNote.tsx` лише викликає їх.
@@ -20,6 +20,27 @@
 - У збереженому HTML (`serialize`): `data-block="media"`, `data-width` (ціле 25–100; 100 — можна не писати), `style="text-align"` (center/right), медіа-`span` з `data-file` | `data-url` | `data-local`, підпис `<div class="note-caption">` лише з текстом і `<span style>` (без `contenteditable`). Ручки (`.note-media-drag`, `.note-media-resize`), `src`, плеєри, `media-pending` — не зберігаються.
 - `sanitize` відновлює `contenteditable`, ручки, `style.width` з `data-width`, підпис робить редагованим. Невідомі атрибути відкидаються. `data-width` поза 25–100 обрізається до меж; не число — 100.
 - Старі медіа всередині рядка тексту (`<div>текст<span class="note-img" data-size data-wrap>`) **не мігруються** — показуються як є.
+
+## Контракт інтерфейсу для хвилі 2 (З3 ↔ З4)
+Будову блоку дає З1 (уже в гілці): `div[data-block=media]` → діти в порядку `span.note-media-resize[data-side=left]`, `span.note-img` (`style.width = N%`; усередині — `img` або `.note-video-frame` і стара ручка `.note-media-drag`), `span.note-media-resize[data-side=right]`, `div.note-caption[data-placeholder="Підпис"]`. Вирівнювання — `style.textAlign` блоку (center/right). Заготовка: `div[data-block=media-pending][data-kind]` → `span.note-pending-title`, `button[data-act=upload]`, для відео ще `input.note-pending-link` і `button[data-act=link]`.
+
+Класи станів (ставить і знімає З3, стилізує З4; `serialize` їх не зберігає):
+| Клас | Де | Коли |
+|---|---|---|
+| `is-selected` | блок | клік по медіа або Backspace під ним (К20); Esc/клік деінде знімає |
+| `is-captioning` | блок | «Підпис» у меню; знімається на blur підпису, якщо він порожній (порожній підпис З3 чистить до `:empty`, без `<br>`) |
+| `is-resizing` | блок | поки тягнуть ручку ширини |
+| `is-missing` | `span.note-video` | локального відео немає на пристрої; З3 кладе в `.note-video-frame` `<span class="note-video-missing">Відео на іншому пристрої</span>` |
+| `is-playing` | `span.note-video` | як зараз; для локального — `<video src=blob controls autoplay playsinline>` у `.note-video-frame` |
+
+Правила вигляду (З4):
+- Блок — flex-рядок: `[ручка][медіа][ручка]`, підпис — окремим рядком на всю ширину (`flex-basis: 100%`); `justify-content` за вирівнюванням блоку. Медіа в блоці — без float, без `data-size`-ширини, кутові радіуси як у фото зараз.
+- `.note-media-drag` усередині блоку схована (блок переносять ручкою ⋮⋮ рядка); у старих фото в тексті — як була.
+- Ручки ширини: нульова ширина, видимий «язичок» по центру краю медіа; видно на hover блоку, `.is-selected`, `.is-resizing`; `cursor: ew-resize`; на дотик — зона 44 px. У `[aria-readonly=true]` — сховані.
+- Підпис: прихований, якщо `:empty` і блок без `.is-captioning`; порожній у фокусі — плейсхолдер з `data-placeholder`.
+- Заготовка — плашка на всю ширину з назвою, кнопкою «Завантажити» і (для відео) полем + «Вставити».
+
+Точки входу: `RichNoteHandle.insertMedia(files)` (заглушка вже в гілці, реалізує З3); `Attachments.tsx` експортує `pickMedia(onFiles)` (accept `image/*,video/*`), `useImageDrop` пропускає і відео-файли (З4).
 
 ## Рішення
 | Рішення | Чому | Відкинуто |
@@ -155,3 +176,4 @@
 
 ## Зміни
 - v1 — початкова версія
+- v2 — розділ «Контракт інтерфейсу для хвилі 2»: будова блоку від З1, класи станів, правила вигляду; `serialize` не зберігає класи станів (новий тест у К6); заглушка `RichNoteHandle.insertMedia`

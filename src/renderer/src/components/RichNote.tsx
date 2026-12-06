@@ -58,6 +58,8 @@ export interface RichNoteHandle {
   focusStart(): void
   /** Вставити фото туди, де курсор (або в кінець) */
   insertImages(files: File[]): void
+  /** Вставити фото й відео туди, де курсор (або в кінець) — окремими блоками */
+  insertMedia(files: File[]): void
   /** Дописати рядки в кінець (те, що додали ззовні, поки нотатка відкрита) */
   appendHtml(html: string): void
 }
@@ -389,6 +391,8 @@ export const RichNote = forwardRef<RichNoteHandle, {
 
   useImperativeHandle(ref, () => ({
     insertImages: (files) => insertImages(files),
+    // Заглушка інтерфейсу до З3: поки що лише фото
+    insertMedia: (files) => insertImages(files),
     appendHtml: (html) => {
       const e = editor.current
       if (!e) return
