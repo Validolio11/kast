@@ -155,6 +155,17 @@ export interface FileRec extends Syncable {
   createdAt: number
 }
 
+/** Відео з диска: лишається на цьому пристрої, у синхронізацію не йде */
+export interface VideoRec {
+  id: string
+  owner: string
+  blob: Blob
+  name: string
+  type: string
+  size: number
+  createdAt: number
+}
+
 export interface Day extends Syncable {
   date: string
   plannedAt: number | null
@@ -171,6 +182,7 @@ class KastDB extends Dexie {
   notes!: Table<Note, string>
   days!: Table<Day, string>
   files!: Table<FileRec, string>
+  videos!: Table<VideoRec, string>
   freelance!: Table<FreelanceRec, string>
   meta!: Table<Meta, string>
 
@@ -186,6 +198,8 @@ class KastDB extends Dexie {
     this.version(2).stores({ files: 'id, owner, dirty' })
     // Фріланс: пропозиції, гроші й налаштування в одній таблиці (поле type)
     this.version(3).stores({ freelance: 'id, type, dirty' })
+    // Відео з диска: лише на цьому пристрої
+    this.version(4).stores({ videos: 'id, owner' })
   }
 }
 

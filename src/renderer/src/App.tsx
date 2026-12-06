@@ -9,6 +9,7 @@ import { Focus } from '@/flows/Focus'
 import { installUpdate, useDayKey, useHour, useSettings, useUpdateState } from '@/lib/hooks'
 import { afterFirstPull, resolveAccountSwitch, startSync, upToDate, useSync } from '@/sync/engine'
 import { cleanupFiles } from '@/data/files'
+import { cleanupVideos } from '@/data/videos'
 import { startAndroidUpdates } from '@/lib/androidUpdate'
 import { Done } from '@/views/Done'
 import { Freelance } from '@/views/Freelance'
@@ -115,7 +116,7 @@ function Shell() {
     // Фото, яких давно немає в жодній нотатці, — лише коли пристрій бачить усе з хмари
     afterFirstPull()
       .then(sweepStale)
-      .then(() => (upToDate() ? cleanupFiles() : undefined))
+      .then(() => (upToDate() ? Promise.all([cleanupFiles(), cleanupVideos()]) : undefined))
       .catch((e) => console.error('startup cleanup failed', e))
     const t = setInterval(sweepStale, 60 * 60_000)
     return () => clearInterval(t)
