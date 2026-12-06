@@ -1,4 +1,4 @@
-/* Перегляд фото на весь екран і кнопка «Додати фото» — для фото всередині тексту нотаток */
+/* Перегляд фото на весь екран і кнопка «Додати фото чи відео» — для фото всередині тексту нотаток */
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Button, RoundButton } from '@/design-system'
@@ -108,26 +108,29 @@ export function Viewer({
   )
 }
 
-/** Кнопка «Додати фото»: відкриває вибір файлів (кілька одразу) */
-/** Системний вибір фото (кілька одразу) */
-export function pickImages(onFiles: (files: File[]) => void) {
+/** Системний вибір фото й відео (кілька одразу) */
+export function pickMedia(onFiles: (files: File[]) => void) {
   const input = document.createElement('input')
   input.type = 'file'
-  input.accept = 'image/*'
+  input.accept = 'image/*,video/*'
   input.multiple = true
   input.onchange = () => input.files && onFiles(Array.from(input.files))
   input.click()
 }
 
+/** Старе ім'я: тепер те саме, що pickMedia */
+export const pickImages = pickMedia
+
+/** Кнопка «Додати фото чи відео»: відкриває вибір файлів (кілька одразу) */
 export function AddImageButton({ onFiles, tone = 'paper-line' }: { onFiles: (files: File[]) => void; tone?: 'tile' | 'paper' | 'paper-line' }) {
-  return <RoundButton icon="image" tone={tone} label="Додати фото · або Ctrl+V скріншот" onClick={() => pickImages(onFiles)} />
+  return <RoundButton icon="image" tone={tone} label="Додати фото чи відео · або Ctrl+V скріншот" onClick={() => pickMedia(onFiles)} />
 }
 
 
 const hasFiles = (e: React.DragEvent) => e.dataTransfer.types.includes('Files')
 
 /**
- * Увесь аркуш приймає фото перетягуванням: підсвічується, поки файл над ним.
+ * Увесь аркуш приймає фото й відео перетягуванням: підсвічується, поки файл над ним.
  * Кинуте прямо в текст обробляє редактор (фото лягає там, куди кинули), решту — onFiles.
  */
 export function useImageDrop(onFiles: (files: File[]) => void, enabled = true) {
@@ -154,22 +157,22 @@ export function useImageDrop(onFiles: (files: File[]) => void, enabled = true) {
         depth.current = 0
         setOver(false)
         if (!hasFiles(e)) return
-        const images = Array.from(e.dataTransfer.files).filter((f) => f.type.startsWith('image/'))
+        const media = Array.from(e.dataTransfer.files).filter((f) => f.type.startsWith('image/') || f.type.startsWith('video/'))
         if (e.defaultPrevented) return
         e.preventDefault()
-        if (images.length) onFiles(images)
+        if (media.length) onFiles(media)
       },
     },
   }
 }
 
-/** Підказка поверх аркуша, поки над ним тягнуть фото */
+/** Підказка поверх аркуша, поки над ним тягнуть фото чи відео */
 export function DropHint({ show }: { show: boolean }) {
   if (!show) return null
   return (
     <div className="pointer-events-none absolute inset-2 z-10 grid animate-fade-in place-items-center rounded-[40px] bg-paper/85 shadow-[inset_0_0_0_3px_var(--color-growth)]">
       <span className="flex items-center gap-2 rounded-full bg-canvas px-5 py-3 text-[15px] font-extrabold text-white">
-        Відпустіть, щоб додати фото
+        Відпустіть, щоб додати фото чи відео
       </span>
     </div>
   )

@@ -157,7 +157,7 @@ export function Focus({ id, onClose }: { id: string; onClose: () => void }) {
  */
 function TaskNotes({ task }: { task: Task }) {
   const editorRef = useRef<RichNoteHandle>(null)
-  const drop = useImageDrop((files) => editorRef.current?.insertImages(files))
+  const drop = useImageDrop((files) => editorRef.current?.insertMedia(files))
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const pending = useRef<{ notes: string; notesHtml: string } | null>(null)
   const flush = () => {
@@ -187,7 +187,7 @@ function TaskNotes({ task }: { task: Task }) {
       <DropHint show={drop.over} />
       <div className="mb-3 flex items-center justify-between gap-3">
         <h2 className="text-[20px] font-extrabold tracking-[-0.02em]">Нотатки</h2>
-        <AddImageButton onFiles={(files) => editorRef.current?.insertImages(files)} />
+        <AddImageButton onFiles={(files) => editorRef.current?.insertMedia(files)} />
       </div>
       <RichNote
         ref={editorRef}
